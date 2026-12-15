@@ -309,6 +309,9 @@ The repository ships:
   `ghcr.io/moderras/airradar` (`latest` + `sha-<commit>`).
 - `.github/workflows/deploy.yml` — build -> push GHCR -> SSH to the VPS ->
   create/rotate docker secrets -> `docker stack deploy --with-registry-auth`.
+  It also runs every 10 minutes (and on push/manual dispatch) to re-apply
+  `production` environment variables and detect changed secrets via
+  `/opt/airradar/.secret-fingerprints` (automatic rotation on mismatch).
   It also passes `LLM_SESSION_ID`, `LLM_BATCH_SIZE`, `PUBLISH_WEEKDAY_ONLY` and the
   DeepSeek search settings (`DEEPSEEK_SEARCH_URL`, `DEEPSEEK_SEARCH_COUNT`) when
   configured (search and LLM credentials stay independent).

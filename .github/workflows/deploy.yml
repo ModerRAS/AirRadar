@@ -3,6 +3,13 @@ name: deploy
 on:
   push:
     branches: [main]
+  # GitHub has no event for environment variable/secret edits. Poll the
+  # production environment so changed vars/secrets are re-applied to the
+  # Swarm stack automatically (deploy-vps.sh rotates docker secrets when
+  # their fingerprints differ). Scheduled runs skip the build job and deploy
+  # the existing image for the current commit.
+  schedule:
+    - cron: '*/10 * * * *'
   workflow_dispatch:
     inputs:
       image_tag:
@@ -26,7 +33,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.event_name != 'workflow_dispatch' || github.event.inputs.image_tag == ''
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.event.inputs.image_tag == '')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

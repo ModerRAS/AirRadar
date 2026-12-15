@@ -212,6 +212,12 @@ printf '%s' "$LLM_API_KEY" | docker secret create airradar_llm_api_key -
 Secrets are immutable in Docker. Rotating one means removing the stack, removing
 and re-creating the secret, then deploying again:
 
+- Automatic: `deploy.yml` runs every 10 minutes (plus on push and manual
+  dispatch), reapplies the `production` environment variables via
+  `docker stack deploy`, and `scripts/deploy-vps.sh` compares secret
+  fingerprints in `/opt/airradar/.secret-fingerprints` — a changed
+  `ADMIN_TOKEN`/`BRAVE_API_KEY`/`TAVILY_API_KEY`/`DEEPSEEK_API_KEY`/`LLM_API_KEY`
+  rotates and re-creates the Docker secrets automatically.
 - CI: Actions → deploy → Run workflow → `update_secrets = true` (brief downtime).
 - Manual: see section 12.
 
