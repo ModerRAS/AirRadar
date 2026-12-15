@@ -33,7 +33,10 @@ const SYSTEM_PROMPT: &str = concat!(
     "weekday is the ACTUAL JST calendar day where 1=Monday and 7=Sunday. ",
     "time is a 24h JST clock time. Late-night notation like 25:15 means 01:15 ",
     "on the NEXT day, so increase weekday by one. Use null when the text does ",
-    "not state a value. Never invent information that is not in the text."
+    "not state a value. Be economical: this runs daily. If the provided text ",
+    "already states an exact weekday and time, use it directly; do not require ",
+    "extra confirmation or ask for another search. Never invent information ",
+    "that is not in the text."
 );
 
 /// Input for one subject.
@@ -584,6 +587,7 @@ mod tests {
     fn system_prompt_documents_rules() {
         assert!(SYSTEM_PROMPT.contains("weekday"));
         assert!(SYSTEM_PROMPT.contains("Never invent"));
+        assert!(SYSTEM_PROMPT.contains("already states an exact"));
     }
 
     #[test]
@@ -805,10 +809,21 @@ mod tests {
                 .unwrap();
             let mut buffer = Vec::new();
             let mut chunk = [0u8; 1024];
-            while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+            loop {
                 match stream.read(&mut chunk) {
                     Ok(0) | Err(_) => break,
                     Ok(read) => buffer.extend_from_slice(&chunk[..read]),
+                }
+                if let Some(pos) = buffer.windows(4).position(|window| window == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&buffer[..pos]).to_ascii_lowercase();
+                    let content_length = head
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .and_then(|value| value.trim().parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if buffer.len() >= pos + 4 + content_length {
+                        break;
+                    }
                 }
             }
             let request = String::from_utf8_lossy(&buffer).to_ascii_lowercase();

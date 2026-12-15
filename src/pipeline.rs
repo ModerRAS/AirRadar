@@ -21,15 +21,14 @@ use crate::app::{BoxFuture, RefreshController, RefreshRequest, TriggerAccepted, 
 use crate::bangumi::BangumiClient;
 use crate::cache::Cache;
 use crate::config::Config;
-use crate::deepseek_fetch::{DeepseekFetchClient, DeepseekFetchPage};
 use crate::extract::{self, RawSlot};
 use crate::fetch::{FetchStats, Fetcher};
 use crate::llm::{LlmClient, LlmRequest, LlmRunStats, LlmSuggestion};
 use crate::log;
 use crate::model::{
-    Confidence, DeepseekFetchStat, FetchStat, LlmStat, ProviderStat, ReviewEntry, ReviewFile,
-    ReviewStatus, RunSummary, RunTrigger, ScheduleFile, ScheduleItem, ScheduleSource, StateFile,
-    StatusFile, SubjectState, TimeCandidate, SCHEDULE_TIMEZONE, SCHEMA_VERSION,
+    Confidence, FetchStat, LlmStat, ProviderStat, ReviewEntry, ReviewFile, ReviewStatus,
+    RunSummary, RunTrigger, ScheduleFile, ScheduleItem, ScheduleSource, StateFile, StatusFile,
+    SubjectState, TimeCandidate, SCHEDULE_TIMEZONE, SCHEMA_VERSION,
 };
 use crate::search::{SearchAttempt, SearchResult, SearchRouter};
 use crate::season::SeasonRef;
@@ -76,6 +75,16 @@ fn try_take(counter: &AtomicUsize) -> bool {
             Err(actual) => current = actual,
         }
     }
+}
+
+/// True when a stored subject already has an exact, published, undisputed
+/// weekday + time. Such subjects skip web search on later runs.
+fn is_precisely_confirmed(state: &SubjectState, season: &SeasonRef) -> bool {
+    state.season == *season
+        && state.status == ReviewStatus::Published
+        && state.resolved.is_some()
+        && !state.disputed
+        && !matches!(state.confidence, Confidence::Unknown | Confidence::Low)
 }
 
 /// Weekday for the fallback row: Bangumi infobox 放送星期 first, then the
@@ -243,7 +252,6 @@ pub struct Pipeline {
     search: Arc<SearchRouter>,
     llm: Option<Arc<LlmClient>>,
     bangumi: Arc<BangumiClient>,
-    deepseek_fetch: Option<Arc<DeepseekFetchClient>>,
 }
 
 impl Pipeline {
@@ -274,9 +282,6 @@ impl Pipeline {
         let bangumi = Arc::new(
             BangumiClient::new(&cfg).map_err(|error| format!("build bangumi client: {error}"))?,
         );
-        let deepseek_fetch = DeepseekFetchClient::from_config(&cfg)
-            .map_err(|error| format!("build deepseek fetch client: {error}"))?
-            .map(Arc::new);
         Ok(Arc::new(Pipeline {
             cfg,
             store,
@@ -285,7 +290,6 @@ impl Pipeline {
             search,
             llm,
             bangumi,
-            deepseek_fetch,
         }))
     }
 
@@ -384,7 +388,6 @@ impl Pipeline {
                 ..LlmStat::default()
             },
             fetch: FetchStat::default(),
-            deepseek_fetch: DeepseekFetchStat::default(),
             errors: Vec::new(),
         };
         let previous = self.load_state();
@@ -420,11 +423,20 @@ impl Pipeline {
                     allowed_count
                 ));
                 self.fetcher.reset_failure_diagnostics();
-                if let Some(client) = &self.deepseek_fetch {
-                    client.reset_run();
-                }
                 let fetch_before = self.fetcher.stats();
-                let (outcomes, summary_updates) = self.process_all(selected, &season).await;
+                // Subjects already confirmed with an exact, undisputed time do not
+                // need another web search on every daily run; they only refresh
+                // last_checked_at while keeping their state.
+                let precise_states: Arc<BTreeMap<u64, SubjectState>> = Arc::new(
+                    previous
+                        .subjects
+                        .values()
+                        .filter(|state| is_precisely_confirmed(state, &season))
+                        .map(|state| (state.subject_id, state.clone()))
+                        .collect(),
+                );
+                let (outcomes, summary_updates) =
+                    self.process_all(selected, &season, precise_states).await;
                 summary.subjects_processed = outcomes.len();
                 summary.errors.extend(summary_updates);
                 self.complete_run(
@@ -449,6 +461,7 @@ impl Pipeline {
         self: &Arc<Self>,
         selected: Vec<crate::bangumi::BangumiSubject>,
         season: &SeasonRef,
+        precise_states: Arc<BTreeMap<u64, SubjectState>>,
     ) -> (Vec<SubjectOutcome>, Vec<String>) {
         let semaphore = Arc::new(Semaphore::new(self.cfg.fetch_concurrency.clamp(1, 4)));
         let budget = Arc::new(AtomicUsize::new(self.cfg.max_search_calls));
@@ -457,13 +470,15 @@ impl Pipeline {
             let this = self.clone();
             let semaphore = semaphore.clone();
             let budget = budget.clone();
+            let precise_states = precise_states.clone();
             let season = *season;
             joinset.spawn(async move {
                 let _permit = semaphore
                     .acquire_owned()
                     .await
                     .expect("subject semaphore stays open");
-                this.process_subject(subject, season, budget).await
+                this.process_subject(subject, season, budget, precise_states)
+                    .await
             });
         }
         let mut outcomes = Vec::new();
@@ -518,21 +533,6 @@ impl Pipeline {
             ));
         }
         summary.fetch = fetch;
-        summary.deepseek_fetch = self
-            .deepseek_fetch
-            .as_ref()
-            .map(|client| client.stats())
-            .unwrap_or_default();
-        if summary.deepseek_fetch.configured {
-            log::info(format!(
-                "deepseek fetch fallback: calls={} successes={} failures={} rate_limited={} budget_exhausted={}",
-                summary.deepseek_fetch.calls,
-                summary.deepseek_fetch.successes,
-                summary.deepseek_fetch.failures,
-                summary.deepseek_fetch.rate_limited,
-                summary.deepseek_fetch.budget_exhausted
-            ));
-        }
 
         let mut state = previous;
         let now = Utc::now();
@@ -686,8 +686,30 @@ impl Pipeline {
         subject: crate::bangumi::BangumiSubject,
         season: SeasonRef,
         search_budget: Arc<AtomicUsize>,
+        precise_states: Arc<BTreeMap<u64, SubjectState>>,
     ) -> SubjectOutcome {
         let _ = season;
+        if let Some(state) = precise_states.get(&subject.id) {
+            log::debug(format!(
+                "skip search for subject {}: already precisely confirmed",
+                subject.id
+            ));
+            return SubjectOutcome {
+                subject,
+                candidates: state.candidates.clone(),
+                verification: Verification {
+                    resolved: state.resolved.clone(),
+                    confidence: state.confidence,
+                    status: state.status,
+                    reasons: state.review_reasons.clone(),
+                    domains: Vec::new(),
+                    disputed: state.disputed,
+                },
+                search_attempts: Vec::new(),
+                llm_text: String::new(),
+                weekday_only: state.weekday_only,
+            };
+        }
         let names = subject_names(&subject);
         let mut candidates: Vec<TimeCandidate> = Vec::new();
         let now = Utc::now();
@@ -706,7 +728,6 @@ impl Pipeline {
         let mut attempts: Vec<SearchAttempt> = Vec::new();
         let mut llm_parts: Vec<String> = Vec::new();
         let mut fetched_urls: BTreeSet<String> = BTreeSet::new();
-        let mut deepseek_attempted: BTreeSet<String> = BTreeSet::new();
 
         // 1) Web search (snippets).
         let mut results: Vec<SearchResult> = Vec::new();
@@ -737,9 +758,9 @@ impl Pipeline {
             }
         }
 
-        // 2) Fetch candidate pages (bounded, domain-deduped). Local fetch is
-        // tried first; on failure or when a successful page yields no clock
-        // time (JS shell / boilerplate text), ask DeepSeek to fetch server-side.
+        // 2) Fetch candidate pages (bounded, domain-deduped) with the built-in
+        // fetcher. Its HTML-to-text step performs readability-style main-content
+        // extraction before the rule extractors and the LLM see the page.
         let mut used_domains: BTreeSet<String> = BTreeSet::new();
         let mut pages_loaded = 0usize;
         for result in &results {
@@ -762,69 +783,14 @@ impl Pipeline {
                         result.title,
                         truncate_chars(&page.text, 1500)
                     ));
-                    let before = candidates.len();
-                    for slot in extract::extract_for_subject(&page.text, &names) {
-                        add_candidate(
-                            &mut candidates,
-                            candidate_from_slot(
-                                &slot,
-                                &result.url,
-                                &domain,
-                                &provider,
-                                "page",
-                                &page.text,
-                            ),
-                        );
-                    }
-                    let has_timed = candidates[before..]
-                        .iter()
-                        .any(|candidate| candidate.time.is_some());
-                    if !has_timed && deepseek_attempted.insert(result.url.clone()) {
-                        let fallback_provider = format!("{}:deepseek-fetch", result.provider);
-                        if let Some((fallback_page, fallback_candidates)) = self
-                            .deepseek_fallback_candidates(
-                                &result.url,
-                                &names,
-                                &fallback_provider,
-                                false,
-                            )
-                            .await
-                        {
-                            llm_parts.push(format!(
-                                "{} {}",
-                                fallback_page.title,
-                                truncate_chars(&fallback_page.text, 1500)
-                            ));
-                            for candidate in fallback_candidates {
-                                add_candidate(&mut candidates, candidate);
-                            }
-                        }
+                    for candidate in
+                        page_candidates(&page.text, &names, &result.url, &domain, &provider, "page")
+                    {
+                        add_candidate(&mut candidates, candidate);
                     }
                 }
                 Err(error) => {
                     log::debug(format!("fetch failed for {}: {error}", result.url));
-                    if deepseek_attempted.insert(result.url.clone()) {
-                        let fallback_provider = format!("{}:deepseek-fetch", result.provider);
-                        if let Some((fallback_page, fallback_candidates)) = self
-                            .deepseek_fallback_candidates(
-                                &result.url,
-                                &names,
-                                &fallback_provider,
-                                false,
-                            )
-                            .await
-                        {
-                            pages_loaded += 1;
-                            llm_parts.push(format!(
-                                "{} {}",
-                                fallback_page.title,
-                                truncate_chars(&fallback_page.text, 1500)
-                            ));
-                            for candidate in fallback_candidates {
-                                add_candidate(&mut candidates, candidate);
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -847,7 +813,6 @@ impl Pipeline {
                             // A dedicated official site describes one show, so
                             // schedule text may live under a heading far from the
                             // title; extract without the title-context filter.
-                            let before = candidates.len();
                             for slot in extract::extract_slots(&page.text) {
                                 add_candidate(
                                     &mut candidates,
@@ -861,52 +826,9 @@ impl Pipeline {
                                     ),
                                 );
                             }
-                            let has_timed = candidates[before..]
-                                .iter()
-                                .any(|candidate| candidate.time.is_some());
-                            if !has_timed && deepseek_attempted.insert(site.clone()) {
-                                if let Some((fallback_page, fallback_candidates)) = self
-                                    .deepseek_fallback_candidates(
-                                        &site,
-                                        &names,
-                                        "official_site:deepseek-fetch",
-                                        true,
-                                    )
-                                    .await
-                                {
-                                    llm_parts.push(format!(
-                                        "{} {}",
-                                        fallback_page.title,
-                                        truncate_chars(&fallback_page.text, 1500)
-                                    ));
-                                    for candidate in fallback_candidates {
-                                        add_candidate(&mut candidates, candidate);
-                                    }
-                                }
-                            }
                         }
                         Err(error) => {
                             log::debug(format!("official site fetch failed for {site}: {error}"));
-                            if deepseek_attempted.insert(site.clone()) {
-                                if let Some((fallback_page, fallback_candidates)) = self
-                                    .deepseek_fallback_candidates(
-                                        &site,
-                                        &names,
-                                        "official_site:deepseek-fetch",
-                                        true,
-                                    )
-                                    .await
-                                {
-                                    llm_parts.push(format!(
-                                        "{} {}",
-                                        fallback_page.title,
-                                        truncate_chars(&fallback_page.text, 1500)
-                                    ));
-                                    for candidate in fallback_candidates {
-                                        add_candidate(&mut candidates, candidate);
-                                    }
-                                }
-                            }
                         }
                     }
                 }
@@ -925,48 +847,6 @@ impl Pipeline {
             llm_text,
             weekday_only: None,
         }
-    }
-
-    /// Try the DeepSeek official server-side fetch endpoint when the local
-    /// fetch failed (anti-bot, TLS, region blocking, empty JS shell).
-    async fn deepseek_page_fallback(&self, url: &str) -> Option<DeepseekFetchPage> {
-        let client = self.deepseek_fetch.as_ref()?;
-        let domain = domain_of(url);
-        match client.fetch(url).await {
-            Ok(page) => {
-                log::debug(format!("deepseek server-side fetch succeeded for {domain}"));
-                Some(page)
-            }
-            Err(error) => {
-                log::debug(format!(
-                    "deepseek server-side fetch failed for {domain}: {error}"
-                ));
-                None
-            }
-        }
-    }
-
-    async fn deepseek_fallback_candidates(
-        &self,
-        url: &str,
-        names: &[String],
-        provider: &str,
-        official: bool,
-    ) -> Option<(DeepseekFetchPage, Vec<TimeCandidate>)> {
-        let page = self.deepseek_page_fallback(url).await?;
-        let corpus = page.corpus();
-        let domain = domain_of(url);
-        let candidates = if official {
-            extract::extract_slots(&corpus)
-                .into_iter()
-                .map(|slot| {
-                    candidate_from_slot(&slot, url, &domain, provider, "deepseek_fetch", &corpus)
-                })
-                .collect()
-        } else {
-            page_candidates(&corpus, names, url, &domain, provider)
-        };
-        Some((page, candidates))
     }
 
     async fn apply_llm(self: &Arc<Self>, outcomes: &mut [SubjectOutcome]) -> LlmRunStats {
@@ -1290,7 +1170,7 @@ fn snippet_candidates(result: &SearchResult, names: &[String]) -> Vec<TimeCandid
     candidates
 }
 
-/// Candidates from a server-side fetched page: strict title context first,
+/// Candidates from a locally fetched page: strict title context first,
 /// then lenient title-anywhere extraction.
 fn page_candidates(
     corpus: &str,
@@ -1298,27 +1178,22 @@ fn page_candidates(
     url: &str,
     domain: &str,
     provider: &str,
+    kind: &str,
 ) -> Vec<TimeCandidate> {
     let mut candidates: Vec<TimeCandidate> = Vec::new();
     for slot in extract::extract_for_subject(corpus, names) {
         add_candidate(
             &mut candidates,
-            candidate_from_slot(&slot, url, domain, provider, "deepseek_fetch", corpus),
+            candidate_from_slot(&slot, url, domain, provider, kind, corpus),
         );
     }
     if extract::text_mentions_title(corpus, names) {
         let lenient_provider = format!("{provider}-lenient");
+        let lenient_kind = format!("{kind}-lenient");
         for slot in extract::extract_slots(corpus) {
             add_candidate(
                 &mut candidates,
-                candidate_from_slot(
-                    &slot,
-                    url,
-                    domain,
-                    &lenient_provider,
-                    "deepseek_fetch-lenient",
-                    corpus,
-                ),
+                candidate_from_slot(&slot, url, domain, &lenient_provider, &lenient_kind, corpus),
             );
         }
     }
@@ -1588,6 +1463,24 @@ mod tests {
     }
 
     #[test]
+    fn precise_state_skips_search_only_when_published_and_confident() {
+        let season = SeasonRef::new(2026, crate::season::Season::Fall);
+        let mut state = published_state(1, None);
+        state.resolved = Some(crate::model::ResolvedSlot::new(6, "23:30"));
+        state.confidence = Confidence::Medium;
+        assert!(is_precisely_confirmed(&state, &season));
+
+        state.disputed = true;
+        assert!(!is_precisely_confirmed(&state, &season));
+        state.disputed = false;
+        state.confidence = Confidence::Low;
+        assert!(!is_precisely_confirmed(&state, &season));
+        state.confidence = Confidence::High;
+        state.season = SeasonRef::new(2025, crate::season::Season::Fall);
+        assert!(!is_precisely_confirmed(&state, &season));
+    }
+
+    #[test]
     fn llm_text_respects_limit() {
         let parts = vec!["a".repeat(500), "b".repeat(500)];
         let text = build_llm_text(&parts, 100);
@@ -1831,19 +1724,20 @@ mod tests {
     }
 
     #[test]
-    fn deepseek_fetch_page_candidates_extract_times() {
+    fn page_candidates_extract_times() {
         let corpus = "作品A\n放送情報\n毎週土曜 23:30 放送";
         let candidates = page_candidates(
             corpus,
             &["作品A".to_string()],
             "https://example.com/schedule",
             "example.com",
-            "deepseek:fetch",
+            "brave:page",
+            "page",
         );
         assert!(candidates.iter().any(|candidate| {
             candidate.weekday == Some(6)
                 && candidate.time.as_deref() == Some("23:30")
-                && candidate.method.contains("deepseek_fetch")
+                && candidate.method.contains("page")
         }));
         assert!(candidates
             .iter()

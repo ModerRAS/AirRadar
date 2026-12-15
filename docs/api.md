@@ -193,14 +193,6 @@ curl -fsS https://schedule.example.com/api/status
         {"domain": "example.jp", "category": "http_status", "status": 403, "reason": "http status 403"}
       ]
     },
-    "deepseekFetch": {
-      "configured": true,
-      "calls": 68,
-      "successes": 61,
-      "failures": 7,
-      "rateLimited": 1,
-      "budgetExhausted": 0
-    },
     "errors": []
   },
   "search": {
@@ -231,9 +223,6 @@ Notes:
   `failuresOther` classify failures; `failureCategories` aggregates detailed
   categories; `topFailures` samples up to five failures as **domain + reason**
   (never a full URL with a path/query).
-- `lastRun.deepseekFetch` reports the server-side DeepSeek Tools Fetch fallback:
-  `calls`, `successes`, `failures`, `rateLimited` (HTTP 429/cooldown) and
-  `budgetExhausted` (per-run `MAX_DEEPSEEK_FETCH_CALLS`).
 - `subjectsFetched` is the number of Bangumi subjects that survived the
   `INCLUDE_PLATFORMS` filter (the platform-eligible set), and
   `subjectsProcessed` is the selected window. With the default

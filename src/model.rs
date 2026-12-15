@@ -333,25 +333,6 @@ pub struct FetchFailureCategory {
     pub example_reason: Option<String>,
 }
 
-/// DeepSeek official server-side page fetch fallback counters.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct DeepseekFetchStat {
-    pub configured: bool,
-    #[serde(default)]
-    pub calls: usize,
-    #[serde(default)]
-    pub successes: usize,
-    #[serde(default)]
-    pub failures: usize,
-    #[serde(default)]
-    pub rate_limited: usize,
-    #[serde(default)]
-    pub budget_exhausted: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_error: Option<String>,
-}
-
 /// HTTP fetch statistics for the last run.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -405,8 +386,6 @@ pub struct RunSummary {
     pub search: Vec<ProviderStat>,
     pub llm: LlmStat,
     pub fetch: FetchStat,
-    #[serde(default)]
-    pub deepseek_fetch: DeepseekFetchStat,
     #[serde(default)]
     pub errors: Vec<String>,
 }

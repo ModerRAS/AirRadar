@@ -121,10 +121,6 @@ pub struct Config {
     pub deepseek_search_model: String,
     /// Number of results per DeepSeek official search query (1-50).
     pub deepseek_search_count: usize,
-    /// DeepSeek official server-side page fetch endpoint.
-    pub deepseek_fetch_url: String,
-    /// Per-run budget for DeepSeek server-side page fetches.
-    pub max_deepseek_fetch_calls: usize,
     pub llm_base_url: Option<String>,
     pub llm_api_key: Option<String>,
     pub llm_model: Option<String>,
@@ -135,6 +131,7 @@ pub struct Config {
     pub llm_max_input_chars: usize,
     pub max_llm_calls: usize,
     pub search_queries_per_subject: usize,
+    /// Per-run budget of logical search queries shared by all subjects and providers.
     pub max_search_calls: usize,
     pub refresh_hours: f64,
     pub max_subjects_per_run: usize,
@@ -250,7 +247,7 @@ impl Config {
         let fetch_concurrency = clamp(parse_or(&map, "FETCH_CONCURRENCY", 4usize)?, 1, 8);
         let history_keep = clamp(parse_or(&map, "HISTORY_KEEP", 10usize)?, 1, 10);
         let max_llm_calls = clamp(parse_or(&map, "MAX_LLM_CALLS", 40usize)?, 0, 100);
-        let max_search_calls = clamp(parse_or(&map, "MAX_SEARCH_CALLS", 400usize)?, 0, 2000);
+        let max_search_calls = clamp(parse_or(&map, "MAX_SEARCH_CALLS", 10usize)?, 0, 2000);
         let search_queries_per_subject =
             clamp(parse_or(&map, "SEARCH_QUERIES_PER_SUBJECT", 3usize)?, 1, 5);
         let fetch_pages_per_subject =
@@ -285,13 +282,6 @@ impl Config {
         let llm_model = text(&map, "LLM_MODEL");
         let llm_session_id = text(&map, "LLM_SESSION_ID");
         let deepseek_search_count = clamp(parse_or(&map, "DEEPSEEK_SEARCH_COUNT", 12usize)?, 1, 50);
-        let deepseek_fetch_url = text(&map, "DEEPSEEK_FETCH_URL")
-            .unwrap_or_else(|| "https://api.deepseek.com/v1/tools/fetch".to_string());
-        let max_deepseek_fetch_calls = clamp(
-            parse_or(&map, "MAX_DEEPSEEK_FETCH_CALLS", 150usize)?,
-            0,
-            1000,
-        );
 
         Ok(Config {
             port: parse_or(&map, "PORT", 8080u16)?,
@@ -312,8 +302,6 @@ impl Config {
             deepseek_search_model: text(&map, "DEEPSEEK_SEARCH_MODEL")
                 .unwrap_or_else(|| "deepseek-chat".to_string()),
             deepseek_search_count,
-            deepseek_fetch_url,
-            max_deepseek_fetch_calls,
             llm_base_url,
             llm_api_key,
             llm_model,
@@ -363,8 +351,6 @@ impl Config {
             deepseek_search_url: "https://api.deepseek.com/v1/tools/search".to_string(),
             deepseek_search_model: "deepseek-chat".to_string(),
             deepseek_search_count: 12,
-            deepseek_fetch_url: "https://api.deepseek.com/v1/tools/fetch".to_string(),
-            max_deepseek_fetch_calls: 0,
             llm_base_url: None,
             llm_api_key: None,
             llm_model: None,
@@ -425,7 +411,7 @@ mod tests {
         assert_eq!(config.port, 8080);
         assert_eq!(config.refresh_hours, 6.0);
         assert_eq!(config.max_subjects_per_run, 120);
-        assert_eq!(config.max_search_calls, 400);
+        assert_eq!(config.max_search_calls, 10);
         assert_eq!(config.max_llm_calls, 40);
         assert_eq!(config.search_queries_per_subject, 3);
         assert_eq!(config.deepseek_search_count, 12);
@@ -433,7 +419,6 @@ mod tests {
             config.deepseek_search_url,
             "https://api.deepseek.com/v1/tools/search"
         );
-        assert_eq!(config.max_deepseek_fetch_calls, 150);
         assert_eq!(config.llm_batch_size, 8);
         assert!(config.publish_weekday_only);
         assert_eq!(config.season_padding_days, 10);

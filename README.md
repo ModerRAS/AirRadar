@@ -85,7 +85,7 @@ instead of `NAME` (whitespace-only files are treated as unset).
 | `INCLUDE_PLATFORMS` | `TV,WEB` | Bangumi platforms to include (`ALL` = no filter) |
 | `SEARCH_PROVIDER_ORDER` | `brave,tavily,deepseek` | Search backends in fallback order; only providers with a key are enabled |
 | `SEARCH_QUERIES_PER_SUBJECT` | `3` | Search queries issued per subject (third uses `site:` official/Chinese site) |
-| `MAX_SEARCH_CALLS` | `400` | Search-query budget per run |
+| `MAX_SEARCH_CALLS` | `10` | Search-query budget per run (all providers/subjects); already precise subjects skip searching |
 | `SEARCH_FALLBACK_ON_EMPTY` | `false` | Also try the next provider when a provider returns zero results |
 | `SEARCH_TIMEOUT_SECS` | `20` | Per search request timeout |
 | `BRAVE_API_KEY` / `_FILE` | unset | Brave Search API key |
@@ -93,8 +93,6 @@ instead of `NAME` (whitespace-only files are treated as unset).
 | `DEEPSEEK_API_KEY` / `_FILE` | unset | DeepSeek **search** key (independent from the OpenCode Go LLM key) |
 | `DEEPSEEK_SEARCH_URL` | `https://api.deepseek.com/v1/tools/search` | Official DeepSeek server-side Search API (`/chat/completions` keeps the legacy prompt search) |
 | `DEEPSEEK_SEARCH_COUNT` | `12` | Results per DeepSeek search query (1-50) |
-| `DEEPSEEK_FETCH_URL` | `https://api.deepseek.com/v1/tools/fetch` | Official DeepSeek server-side Fetch API used as a local-fetch fallback |
-| `MAX_DEEPSEEK_FETCH_CALLS` | `150` | Per-run budget for server-side fetch fallback calls |
 | `DEEPSEEK_SEARCH_MODEL` | `deepseek-chat` | Only for legacy `/chat/completions` prompt search |
 | `LLM_BASE_URL` | unset | OpenAI-compatible extraction fallback base URL |
 | `LLM_API_KEY` / `_FILE` | unset | Extraction fallback key (OpenCode Go subscription key; independent from search keys) |
@@ -123,19 +121,17 @@ AirRadar uses two independent credential sets and never mixes them:
 
 | Purpose | Variables |
 | --- | --- |
-| Web search / discovery (snippets, URLs, pages) | `SEARCH_PROVIDER_ORDER`, `DEEPSEEK_API_KEY` (+ `DEEPSEEK_SEARCH_URL`, `DEEPSEEK_SEARCH_COUNT`, and the server-side fetch fallback `DEEPSEEK_FETCH_URL`/`MAX_DEEPSEEK_FETCH_CALLS`), `BRAVE_API_KEY`, `TAVILY_API_KEY` |
+| Web search / discovery (snippets, URLs, pages) | `SEARCH_PROVIDER_ORDER`, `DEEPSEEK_API_KEY` (+ `DEEPSEEK_SEARCH_URL`, `DEEPSEEK_SEARCH_COUNT`), `BRAVE_API_KEY`, `TAVILY_API_KEY` |
 | LLM extraction fallback (rules failed) | `LLM_BASE_URL`, `LLM_API_KEY`, `LLM_MODEL`, `LLM_SESSION_ID` |
 
-Example setup with DeepSeek search + server-side fetch + OpenCode Go LLM:
+Example setup with DeepSeek search + OpenCode Go LLM:
 
 ```bash
-# search: its own DeepSeek key; official server-side Search/Fetch APIs
+# search: its own DeepSeek key; official server-side Search API
 SEARCH_PROVIDER_ORDER=deepseek
 DEEPSEEK_API_KEY=<DeepSeek API key>
 DEEPSEEK_SEARCH_URL=https://api.deepseek.com/v1/tools/search
 DEEPSEEK_SEARCH_COUNT=12
-DEEPSEEK_FETCH_URL=https://api.deepseek.com/v1/tools/fetch
-MAX_DEEPSEEK_FETCH_CALLS=150
 
 # LLM fallback: OpenCode Go subscription (never the DeepSeek search key)
 LLM_BASE_URL=https://opencode.ai/inference/go/v1
@@ -147,17 +143,16 @@ LLM_SESSION_ID=                     # optional; auto-generated when empty
 The search router only reads the search keys; the LLM client only reads
 `LLM_*`. Setting one group never enables the other.
 
-### DeepSeek official Search / Fetch APIs
+### DeepSeek official Search API
 
 DeepSeek search uses the official server-side API by default:
 
 - `POST https://api.deepseek.com/v1/tools/search` with `{query, count, need_content, ori_question}`;
   results provide real `title`/`url` plus `summary`/`content`, which are used as evidence.
-- `POST https://api.deepseek.com/v1/tools/fetch` with `{url}` fetches a page server-side
-  (title + Markdown text). AirRadar only calls it when a local page fetch failed
-  (anti-bot/TLS/region/empty JS shell), bounded by `MAX_DEEPSEEK_FETCH_CALLS`
-  (default 150/run) with 5 QPS-friendly throttling and 429 cooldown.
-- Both endpoints share `DEEPSEEK_API_KEY`; neither uses `LLM_API_KEY`.
+- Page content is always fetched by the built-in HTTP fetcher, which extracts the main
+  article text (readability-style block scoring) before rule/LLM extraction;
+  `DEEPSEEK_API_KEY` is used only for search.
+- `DEEPSEEK_API_KEY` is never used as an LLM key.
 - A URL containing `/chat/completions` keeps the legacy prompt-based search for
   backwards compatibility; the default is the official tools API.
 
@@ -259,9 +254,8 @@ stay in the review queue.
    `id/name/name_cn/air_date/images/platform/infobox` are used.
 2. **Evidence**: DeepSeek official search results (real URLs + summary/content),
    search result titles + snippets (extracted independently of page fetches, so
-   a failed fetch can still yield a time), locally fetched pages, the subject's
-   official website, and — when a local fetch fails — the DeepSeek server-side
-   fetch fallback. Transient HTTP failures get one retry; failure categories and
+   a failed fetch can still yield a time), locally fetched pages, and the subject's
+   official website. Transient HTTP failures get one retry; failure categories and
    sampled domains are reported in `/api/status.lastRun.fetch`. The optional LLM
    fallback only runs for subjects that the rules could not resolve.
 3. **Independence = source domain**. A snippet and a page from the same domain
@@ -316,9 +310,8 @@ The repository ships:
 - `.github/workflows/deploy.yml` — build -> push GHCR -> SSH to the VPS ->
   create/rotate docker secrets -> `docker stack deploy --with-registry-auth`.
   It also passes `LLM_SESSION_ID`, `LLM_BATCH_SIZE`, `PUBLISH_WEEKDAY_ONLY` and the
-  DeepSeek tools settings (`DEEPSEEK_SEARCH_URL`, `DEEPSEEK_SEARCH_COUNT`,
-  `DEEPSEEK_FETCH_URL`, `MAX_DEEPSEEK_FETCH_CALLS`) when configured (search and
-  LLM credentials stay independent).
+  DeepSeek search settings (`DEEPSEEK_SEARCH_URL`, `DEEPSEEK_SEARCH_COUNT`) when
+  configured (search and LLM credentials stay independent).
 
 Full step-by-step instructions: [docs/deploy.md](docs/deploy.md).
 
@@ -352,14 +345,13 @@ Full step-by-step instructions: [docs/deploy.md](docs/deploy.md).
 | `BANGUMI_UA` | AirRadar default UA | Bangumi User-Agent |
 | `REFRESH_HOURS` | `6` | Collection interval |
 | `MAX_SUBJECTS_PER_RUN` | `120` | Processing window (full season in one run) |
-| `MAX_SEARCH_CALLS` / `MAX_LLM_CALLS` | `400` / `40` | Per-run API budgets |
+| `MAX_SEARCH_CALLS` / `MAX_LLM_CALLS` | `10` / `40` | Per-run API budgets |
 | `SEASON_PADDING_DAYS` | `10` | Broadcast window padding before the calendar season |
 | `PUBLISH_WEEKDAY_ONLY` | `true` | Publish weekday-only (time unknown) rows |
 | `LLM_BATCH_SIZE` | `8` | Subjects per LLM request |
 | `SEARCH_PROVIDER_ORDER` | `brave,tavily,deepseek` | Search fallback order (for DeepSeek-only search use `deepseek`) |
 | `SEARCH_QUERIES_PER_SUBJECT` | `3` | Queries per subject; third uses `site:` official/Chinese site |
 | `DEEPSEEK_SEARCH_URL` / `DEEPSEEK_SEARCH_COUNT` | official tools defaults / `12` | DeepSeek server-side search endpoint and result count |
-| `DEEPSEEK_FETCH_URL` / `MAX_DEEPSEEK_FETCH_CALLS` | official tools defaults / `150` | DeepSeek server-side fetch fallback endpoint and per-run budget |
 | `DEEPSEEK_SEARCH_MODEL` | `deepseek-chat` | Only for legacy `/chat/completions` search |
 | `INCLUDE_PLATFORMS` | `TV,WEB` | Bangumi platform filter |
 | `SEASON_OVERRIDE` | empty | Force a season |
