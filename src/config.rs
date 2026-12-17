@@ -130,6 +130,24 @@ pub struct Config {
     pub llm_batch_size: usize,
     pub llm_max_input_chars: usize,
     pub max_llm_calls: usize,
+    /// Use the tool-calling agent loop for unresolved subjects instead of the
+    /// fixed rule-first crawl + one-shot LLM fallback. Requires LLM_* settings.
+    pub agent_mode: bool,
+    /// Per-subject and per-run hard limits for the agent's search tool.
+    pub agent_max_searches_per_subject: usize,
+    pub agent_max_searches_per_run: usize,
+    /// Per-subject and per-run hard limits for the agent's fetch tool.
+    pub agent_max_fetches_per_subject: usize,
+    pub agent_max_fetches_per_run: usize,
+    /// Per-subject and per-run hard limits for chat-completion turns.
+    pub agent_max_llm_calls_per_subject: usize,
+    pub agent_max_llm_calls_per_run: usize,
+    /// Wall-clock deadline for one subject's agent session.
+    pub agent_timeout_secs: u64,
+    /// Remember repeated agent failures across runs (per subject).
+    pub agent_memory: bool,
+    /// Most recent remembered issues injected into one subject's prompt.
+    pub agent_memory_items: usize,
     pub search_queries_per_subject: usize,
     /// Per-run budget of logical search queries shared by all subjects and providers.
     pub max_search_calls: usize,
@@ -248,6 +266,40 @@ impl Config {
         let history_keep = clamp(parse_or(&map, "HISTORY_KEEP", 10usize)?, 1, 10);
         let max_llm_calls = clamp(parse_or(&map, "MAX_LLM_CALLS", 40usize)?, 0, 100);
         let max_search_calls = clamp(parse_or(&map, "MAX_SEARCH_CALLS", 10usize)?, 0, 2000);
+        let agent_mode = parse_bool_or(&map, "AGENT_MODE", false)?;
+        let agent_max_searches_per_subject = clamp(
+            parse_or(&map, "AGENT_MAX_SEARCHES_PER_SUBJECT", 4usize)?,
+            0,
+            50,
+        );
+        let agent_max_searches_per_run = clamp(
+            parse_or(&map, "AGENT_MAX_SEARCHES_PER_RUN", 40usize)?,
+            0,
+            2000,
+        );
+        let agent_max_fetches_per_subject = clamp(
+            parse_or(&map, "AGENT_MAX_FETCHES_PER_SUBJECT", 3usize)?,
+            0,
+            50,
+        );
+        let agent_max_fetches_per_run = clamp(
+            parse_or(&map, "AGENT_MAX_FETCHES_PER_RUN", 30usize)?,
+            0,
+            2000,
+        );
+        let agent_max_llm_calls_per_subject = clamp(
+            parse_or(&map, "AGENT_MAX_LLM_CALLS_PER_SUBJECT", 8usize)?,
+            1,
+            50,
+        );
+        let agent_max_llm_calls_per_run = clamp(
+            parse_or(&map, "AGENT_MAX_LLM_CALLS_PER_RUN", 60usize)?,
+            0,
+            5000,
+        );
+        let agent_timeout_secs = clamp(parse_or(&map, "AGENT_TIMEOUT_SECS", 120u64)?, 1, 900);
+        let agent_memory = parse_bool_or(&map, "AGENT_MEMORY", true)?;
+        let agent_memory_items = clamp(parse_or(&map, "AGENT_MEMORY_ITEMS", 4usize)?, 1, 8);
         let search_queries_per_subject =
             clamp(parse_or(&map, "SEARCH_QUERIES_PER_SUBJECT", 3usize)?, 1, 5);
         let fetch_pages_per_subject =
@@ -309,6 +361,16 @@ impl Config {
             llm_batch_size,
             llm_max_input_chars,
             max_llm_calls,
+            agent_mode,
+            agent_max_searches_per_subject,
+            agent_max_searches_per_run,
+            agent_max_fetches_per_subject,
+            agent_max_fetches_per_run,
+            agent_max_llm_calls_per_subject,
+            agent_max_llm_calls_per_run,
+            agent_timeout_secs,
+            agent_memory,
+            agent_memory_items,
             search_queries_per_subject,
             max_search_calls,
             refresh_hours,
@@ -358,6 +420,16 @@ impl Config {
             llm_batch_size: 5,
             llm_max_input_chars: 1200,
             max_llm_calls: 0,
+            agent_mode: false,
+            agent_max_searches_per_subject: 4,
+            agent_max_searches_per_run: 40,
+            agent_max_fetches_per_subject: 3,
+            agent_max_fetches_per_run: 30,
+            agent_max_llm_calls_per_subject: 8,
+            agent_max_llm_calls_per_run: 60,
+            agent_timeout_secs: 120,
+            agent_memory: true,
+            agent_memory_items: 4,
             search_queries_per_subject: 1,
             max_search_calls: 0,
             refresh_hours: 6.0,
@@ -413,6 +485,16 @@ mod tests {
         assert_eq!(config.max_subjects_per_run, 120);
         assert_eq!(config.max_search_calls, 10);
         assert_eq!(config.max_llm_calls, 40);
+        assert!(!config.agent_mode);
+        assert_eq!(config.agent_max_searches_per_subject, 4);
+        assert_eq!(config.agent_max_searches_per_run, 40);
+        assert_eq!(config.agent_max_fetches_per_subject, 3);
+        assert_eq!(config.agent_max_fetches_per_run, 30);
+        assert_eq!(config.agent_max_llm_calls_per_subject, 8);
+        assert_eq!(config.agent_max_llm_calls_per_run, 60);
+        assert_eq!(config.agent_timeout_secs, 120);
+        assert!(config.agent_memory);
+        assert_eq!(config.agent_memory_items, 4);
         assert_eq!(config.search_queries_per_subject, 3);
         assert_eq!(config.deepseek_search_count, 12);
         assert_eq!(
@@ -557,5 +639,33 @@ mod tests {
         .unwrap();
         assert!(complete.has_llm());
         assert_eq!(complete.llm_api_key.as_deref(), Some("k"));
+    }
+
+    #[test]
+    fn agent_mode_and_limits_are_configurable() {
+        let config = Config::from_pairs(&pairs(&[
+            ("AGENT_MODE", "true"),
+            ("AGENT_MAX_SEARCHES_PER_SUBJECT", "7"),
+            ("AGENT_MAX_SEARCHES_PER_RUN", "5000"),
+            ("AGENT_MAX_FETCHES_PER_SUBJECT", "0"),
+            ("AGENT_MAX_FETCHES_PER_RUN", "12"),
+            ("AGENT_MAX_LLM_CALLS_PER_SUBJECT", "0"),
+            ("AGENT_MAX_LLM_CALLS_PER_RUN", "70"),
+            ("AGENT_TIMEOUT_SECS", "45"),
+            ("AGENT_MEMORY", "false"),
+            ("AGENT_MEMORY_ITEMS", "99"),
+        ]))
+        .unwrap();
+        assert!(config.agent_mode);
+        assert_eq!(config.agent_max_searches_per_subject, 7);
+        assert_eq!(config.agent_max_searches_per_run, 2000);
+        assert_eq!(config.agent_max_fetches_per_subject, 0);
+        assert_eq!(config.agent_max_fetches_per_run, 12);
+        assert_eq!(config.agent_max_llm_calls_per_subject, 1);
+        assert_eq!(config.agent_max_llm_calls_per_run, 70);
+        assert_eq!(config.agent_timeout_secs, 45);
+        assert!(!config.agent_memory);
+        assert_eq!(config.agent_memory_items, 8);
+        assert!(Config::from_pairs(&pairs(&[("AGENT_MODE", "sometimes")])).is_err());
     }
 }

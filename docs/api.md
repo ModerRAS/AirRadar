@@ -42,7 +42,7 @@ curl -fsS https://schedule.example.com/health
 {
   "status": "ok",
   "service": "airradar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "schemaVersion": 1,
   "uptimeSeconds": 3210,
   "time": "2026-11-18T05:30:00Z"
@@ -133,7 +133,7 @@ curl -fsS https://schedule.example.com/api/status
 ```json
 {
   "service": "airradar",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "schemaVersion": 1,
   "uptimeSeconds": 3210,
   "time": "2026-11-18T05:30:00Z",

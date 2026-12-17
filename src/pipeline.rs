@@ -17,6 +17,8 @@ use serde::Serialize;
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
+use crate::agent::{self, AgentLimits, AgentRunBudgets, AgentStats};
+use crate::agent_memory::AgentMemoryHandle;
 use crate::app::{BoxFuture, RefreshController, RefreshRequest, TriggerAccepted, TriggerError};
 use crate::bangumi::BangumiClient;
 use crate::cache::Cache;
@@ -53,7 +55,7 @@ const BLOCKED_HOSTS: &[&str] = &[
     "baike.baidu.com",
 ];
 
-fn is_blocked_host(domain: &str) -> bool {
+pub(crate) fn is_blocked_host(domain: &str) -> bool {
     BLOCKED_HOSTS
         .iter()
         .any(|blocked| domain == *blocked || domain.ends_with(&format!(".{blocked}")))
@@ -241,6 +243,8 @@ struct SubjectOutcome {
     llm_text: String,
     /// Weekday-only fallback set after the LLM pass (time still unknown).
     weekday_only: Option<u8>,
+    /// Present when the subject was handled by the AGENT_MODE search agent.
+    agent: Option<AgentStats>,
 }
 
 /// Collection pipeline. Build once at process start.
@@ -435,8 +439,9 @@ impl Pipeline {
                         .map(|state| (state.subject_id, state.clone()))
                         .collect(),
                 );
-                let (outcomes, summary_updates) =
-                    self.process_all(selected, &season, precise_states).await;
+                let (outcomes, summary_updates) = self
+                    .process_all(selected, &season, precise_states, &run_id)
+                    .await;
                 summary.subjects_processed = outcomes.len();
                 summary.errors.extend(summary_updates);
                 self.complete_run(
@@ -462,14 +467,31 @@ impl Pipeline {
         selected: Vec<crate::bangumi::BangumiSubject>,
         season: &SeasonRef,
         precise_states: Arc<BTreeMap<u64, SubjectState>>,
+        run_id: &str,
     ) -> (Vec<SubjectOutcome>, Vec<String>) {
         let semaphore = Arc::new(Semaphore::new(self.cfg.fetch_concurrency.clamp(1, 4)));
         let budget = Arc::new(AtomicUsize::new(self.cfg.max_search_calls));
+        let agent_budgets = Arc::new(AgentRunBudgets::new(
+            self.cfg.agent_max_searches_per_run,
+            self.cfg.agent_max_fetches_per_run,
+            self.cfg.agent_max_llm_calls_per_run,
+        ));
+        let agent_memory = if self.cfg.agent_mode && self.cfg.agent_memory {
+            Some(AgentMemoryHandle::new(
+                self.store.agent_memory_path(),
+                self.cfg.agent_memory_items,
+                run_id,
+            ))
+        } else {
+            None
+        };
         let mut joinset: JoinSet<SubjectOutcome> = JoinSet::new();
         for subject in selected {
             let this = self.clone();
             let semaphore = semaphore.clone();
             let budget = budget.clone();
+            let agent_budgets = agent_budgets.clone();
+            let agent_memory = agent_memory.clone();
             let precise_states = precise_states.clone();
             let season = *season;
             joinset.spawn(async move {
@@ -477,8 +499,20 @@ impl Pipeline {
                     .acquire_owned()
                     .await
                     .expect("subject semaphore stays open");
-                this.process_subject(subject, season, budget, precise_states)
+                if this.cfg.agent_mode && this.llm.is_some() {
+                    this.process_subject_agent(
+                        subject,
+                        season,
+                        budget,
+                        precise_states,
+                        agent_budgets,
+                        agent_memory,
+                    )
                     .await
+                } else {
+                    this.process_subject(subject, season, budget, precise_states)
+                        .await
+                }
             });
         }
         let mut outcomes = Vec::new();
@@ -502,7 +536,28 @@ impl Pipeline {
         fetch_before: FetchStats,
     ) -> RunSummary {
         if self.llm.is_some() {
-            let stats = self.apply_llm(&mut outcomes).await;
+            let stats = if self.cfg.agent_mode {
+                let mut aggregate = LlmRunStats {
+                    configured: true,
+                    ..LlmRunStats::default()
+                };
+                for outcome in &outcomes {
+                    let Some(stats) = outcome.agent.as_ref() else {
+                        continue;
+                    };
+                    aggregate.calls += stats.llm_calls;
+                    aggregate.failures += stats.failures;
+                    if stats.submitted_slot {
+                        aggregate.results += 1;
+                    }
+                    if let Some(error) = stats.last_error.as_ref() {
+                        aggregate.last_error = Some(error.clone());
+                    }
+                }
+                aggregate
+            } else {
+                self.apply_llm(&mut outcomes).await
+            };
             summary.llm = LlmStat {
                 configured: true,
                 calls: stats.calls,
@@ -708,6 +763,7 @@ impl Pipeline {
                 search_attempts: Vec::new(),
                 llm_text: String::new(),
                 weekday_only: state.weekday_only,
+                agent: None,
             };
         }
         let names = subject_names(&subject);
@@ -846,6 +902,88 @@ impl Pipeline {
             search_attempts: attempts,
             llm_text,
             weekday_only: None,
+            agent: None,
+        }
+    }
+
+    /// AGENT_MODE: the model drives search/fetch/submit through tools with
+    /// per-subject and per-run hard budgets. Results return to the same
+    /// verification and publication pipeline as the rule path.
+    async fn process_subject_agent(
+        self: &Arc<Self>,
+        subject: crate::bangumi::BangumiSubject,
+        season: SeasonRef,
+        legacy_search_budget: Arc<AtomicUsize>,
+        precise_states: Arc<BTreeMap<u64, SubjectState>>,
+        budgets: Arc<AgentRunBudgets>,
+        memory: Option<AgentMemoryHandle>,
+    ) -> SubjectOutcome {
+        let _ = season;
+        if let Some(state) = precise_states.get(&subject.id) {
+            log::debug(format!(
+                "skip agent for subject {}: already precisely confirmed",
+                subject.id
+            ));
+            return SubjectOutcome {
+                subject,
+                candidates: state.candidates.clone(),
+                verification: Verification {
+                    resolved: state.resolved.clone(),
+                    confidence: state.confidence,
+                    status: state.status,
+                    reasons: state.review_reasons.clone(),
+                    domains: Vec::new(),
+                    disputed: state.disputed,
+                },
+                search_attempts: Vec::new(),
+                llm_text: String::new(),
+                weekday_only: state.weekday_only,
+                agent: None,
+            };
+        }
+        let Some(llm) = self.llm.clone() else {
+            return self
+                .process_subject(subject, season, legacy_search_budget, precise_states)
+                .await;
+        };
+        let names = subject_names(&subject);
+        let limits = AgentLimits::from_config(&self.cfg);
+        let result = agent::run_subject(
+            subject.clone(),
+            names,
+            llm,
+            self.search.clone(),
+            self.fetcher.clone(),
+            limits,
+            &budgets,
+            memory,
+        )
+        .await;
+        log::info(format!(
+            "agent subject {}: stop={:?} llm_calls={} failures={} submit_calls={} submitted={} slot={} search_attempts={} candidates={}",
+            subject.id,
+            result.stats.stop_reason,
+            result.stats.llm_calls,
+            result.stats.failures,
+            result.stats.submit_calls,
+            result.stats.submitted,
+            result.stats.submitted_slot,
+            result.search_attempts.len(),
+            result.candidates.len(),
+        ));
+        let stats = result.stats;
+        let mut candidates = result.candidates;
+        candidates.truncate(self.cfg.max_candidates_per_subject);
+        let mut verification = verify::verify(&candidates);
+        apply_publish_policy(&mut verification, self.cfg.publish_medium);
+        SubjectOutcome {
+            subject,
+            candidates,
+            verification,
+            search_attempts: result.search_attempts,
+            llm_text: String::new(),
+            weekday_only: None,
+            agent: Some(stats),
         }
     }
 
@@ -1136,7 +1274,7 @@ fn candidate_from_slot(
 /// :snippet to distinguish snippet evidence from fetched page evidence, while
 /// source_domain stays the result domain (same-domain evidence is not counted
 /// twice by verification).
-fn snippet_candidates(result: &SearchResult, names: &[String]) -> Vec<TimeCandidate> {
+pub(crate) fn snippet_candidates(result: &SearchResult, names: &[String]) -> Vec<TimeCandidate> {
     let corpus = format!("{} {}", result.title, result.snippet);
     let domain = domain_of(&result.url);
     let provider = format!("{}:snippet", result.provider);
@@ -1172,7 +1310,7 @@ fn snippet_candidates(result: &SearchResult, names: &[String]) -> Vec<TimeCandid
 
 /// Candidates from a locally fetched page: strict title context first,
 /// then lenient title-anywhere extraction.
-fn page_candidates(
+pub(crate) fn page_candidates(
     corpus: &str,
     names: &[String],
     url: &str,
@@ -1200,7 +1338,7 @@ fn page_candidates(
     candidates
 }
 
-fn add_candidate(candidates: &mut Vec<TimeCandidate>, candidate: TimeCandidate) {
+pub(crate) fn add_candidate(candidates: &mut Vec<TimeCandidate>, candidate: TimeCandidate) {
     if candidates.iter().any(|existing| {
         existing.weekday == candidate.weekday
             && existing.time == candidate.time
@@ -1634,6 +1772,7 @@ mod tests {
             search_attempts: Vec::new(),
             llm_text: String::new(),
             weekday_only: None,
+            agent: None,
         };
         let conflict = SubjectOutcome {
             subject: fake_subject_with_weekday(2, Some(7), None),
@@ -1649,6 +1788,7 @@ mod tests {
             search_attempts: Vec::new(),
             llm_text: String::new(),
             weekday_only: None,
+            agent: None,
         };
         let mut outcomes = vec![unknown, conflict];
         pipeline.apply_weekday_fallback(&mut outcomes);

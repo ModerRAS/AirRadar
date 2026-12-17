@@ -5,6 +5,8 @@
 //! weekday + JST broadcast time with rules first and an optional LLM fallback,
 //! cross-checks independent sources and publishes JSON consumed by MiruPlay.
 
+pub mod agent;
+pub mod agent_memory;
 pub mod api;
 pub mod app;
 pub mod atomic;

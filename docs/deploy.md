@@ -174,7 +174,7 @@ docker service create --name airradar-once --rm \
   --network traefik-public \
   --mount type=volume,source=airradar_airradar_data,target=/data \
   --env DATA_DIR=/data --env MAX_SUBJECTS_PER_RUN=3 \
-  --env BANGUMI_UA="AirRadar/0.1.0 (+https://github.com/ModerRAS/AirRadar)" \
+  --env BANGUMI_UA="AirRadar/0.2.0 (+https://github.com/ModerRAS/AirRadar)" \
   --restart-condition none \
   ghcr.io/moderras/airradar:latest --once
 ```

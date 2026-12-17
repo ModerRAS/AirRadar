@@ -39,6 +39,9 @@ const SYSTEM_PROMPT: &str = concat!(
     "that is not in the text."
 );
 
+/// Output token cap for one agent tool-calling turn.
+const AGENT_MAX_TOKENS: u32 = 1600;
+
 /// Input for one subject.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LlmRequest {
@@ -225,6 +228,57 @@ impl LlmClient {
         (suggestions, stats)
     }
 
+    /// POST one OpenAI-compatible chat completion body and return
+    /// choices[0].message.
+    async fn request_message(&self, body: &Value) -> Result<Value, String> {
+        let response = self
+            .client
+            .post(&self.endpoint)
+            .headers(self.headers.clone())
+            .json(&body)
+            .send()
+            .await
+            .map_err(|error| format!("llm request failed: {error}"))?;
+        let status = response.status();
+        let text = response
+            .text()
+            .await
+            .map_err(|error| format!("llm read body failed: {error}"))?;
+        if !status.is_success() {
+            return Err(format!(
+                "llm http {}: {}",
+                status.as_u16(),
+                truncate_chars(&text, 240)
+            ));
+        }
+        let value: Value = serde_json::from_str(&text)
+            .map_err(|error| format!("llm response is not JSON: {error}"))?;
+        value
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|choices| choices.first())
+            .and_then(|choice| choice.get("message"))
+            .cloned()
+            .ok_or_else(|| "llm response missing choices[0].message".to_string())
+    }
+
+    /// One tool-calling chat turn for the agent loop.
+    pub(crate) async fn chat_with_tools(
+        &self,
+        messages: &[Value],
+        tools: &[Value],
+    ) -> Result<Value, String> {
+        let body = json!({
+            "model": self.model,
+            "temperature": 0,
+            "max_tokens": AGENT_MAX_TOKENS,
+            "messages": messages,
+            "tools": tools,
+            "tool_choice": "auto"
+        });
+        self.request_message(&body).await
+    }
+
     async fn call_batch(
         &self,
         batch: &[(LlmRequest, String)],
@@ -250,34 +304,9 @@ impl LlmClient {
                 {"role": "user", "content": user_content}
             ]
         });
-        let response = self
-            .client
-            .post(&self.endpoint)
-            .headers(self.headers.clone())
-            .json(&body)
-            .send()
-            .await
-            .map_err(|error| format!("llm request failed: {error}"))?;
-        let status = response.status();
-        let text = response
-            .text()
-            .await
-            .map_err(|error| format!("llm read body failed: {error}"))?;
-        if !status.is_success() {
-            return Err(format!(
-                "llm http {}: {}",
-                status.as_u16(),
-                truncate_chars(&text, 240)
-            ));
-        }
-        let value: Value = serde_json::from_str(&text)
-            .map_err(|error| format!("llm response is not JSON: {error}"))?;
-        let content = value
-            .get("choices")
-            .and_then(Value::as_array)
-            .and_then(|choices| choices.first())
-            .and_then(|choice| choice.get("message"))
-            .and_then(|message| message.get("content"))
+        let message = self.request_message(&body).await?;
+        let content = message
+            .get("content")
             .and_then(Value::as_str)
             .ok_or_else(|| "llm response missing choices[0].message.content".to_string())?;
         let allowed: Vec<u64> = batch
@@ -397,7 +426,7 @@ fn parse_weekday_value(value: &Value) -> Option<u8> {
 }
 
 /// Normalise an LLM time into (day_shift, HH:MM). Handles 24:00..29:59.
-fn normalize_time(raw: &str) -> Option<(u8, String)> {
+pub(crate) fn normalize_time(raw: &str) -> Option<(u8, String)> {
     let text = raw.trim().replace('：', ":");
     let (hour_text, minute_text) = text.split_once(':')?;
     let hour: u32 = hour_text.trim().parse().ok()?;

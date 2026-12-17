@@ -56,6 +56,7 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 /// File layout under DATA_DIR:
 /// - state.json, status.json, review.json, review.md, llm-cache.json
+/// - agent-memory.db (AGENT_MODE failure memory, SQLite)
 /// - llm-session-id (stable OpenCode Go session id, plain text)
 /// - schedule/<season>.json, schedule/latest.json
 /// - history/<season>-<timestamp>.json
@@ -91,6 +92,11 @@ impl Store {
 
     pub fn llm_cache_path(&self) -> PathBuf {
         self.data_dir.join("llm-cache.json")
+    }
+
+    /// Per-subject AGENT_MODE failure memory shared across runs.
+    pub fn agent_memory_path(&self) -> PathBuf {
+        self.data_dir.join(crate::agent_memory::DB_FILE_NAME)
     }
 
     /// Stable OpenCode Go session id used for the x-opencode-session header.

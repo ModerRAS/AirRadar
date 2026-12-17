@@ -7,7 +7,8 @@ fetches and parses schedule pages, cross-checks independent sources and
 publishes a small JSON schedule with a JST weekday + clock time.
 
 - No third-party app backend, no headless browser, no database server.
-- Rules-first extraction with an optional batched LLM fallback.
+- Rules-first extraction with an optional batched LLM fallback, plus an optional
+  tool-calling search agent (`AGENT_MODE=true`) with hard per-subject/run budgets.
 - Memory-capped Docker Swarm service (128 MB deploy limit) with a tiny HTTP API.
 - MIT licensed; the repository contains **no secrets**.
 
@@ -76,7 +77,7 @@ instead of `NAME` (whitespace-only files are treated as unset).
 | `CACHE_DIR` | `$DATA_DIR/cache` | Fetched page cache |
 | `LOG_LEVEL` | `info` | `error`, `warn`, `info`, `debug` (stdout only) |
 | `ADMIN_TOKEN` / `ADMIN_TOKEN_FILE` | unset | Bearer token for `/admin/refresh`; unset disables the endpoint |
-| `BANGUMI_UA` | `AirRadar/0.1.0 (+repo URL)` | User-Agent for api.bgm.tv (required by Bangumi) |
+| `BANGUMI_UA` | `AirRadar/0.2.0 (+repo URL)` | User-Agent for api.bgm.tv (required by Bangumi) |
 | `FETCH_UA` | `BANGUMI_UA` | User-Agent for fetched pages |
 | `SEASON_OVERRIDE` | current JST season | Force a season, e.g. `2026-fall` |
 | `SEASON_PADDING_DAYS` | `10` | Broadcast window starts this many days before the calendar season start (fall starts Sep 21) |
@@ -85,7 +86,7 @@ instead of `NAME` (whitespace-only files are treated as unset).
 | `INCLUDE_PLATFORMS` | `TV,WEB` | Bangumi platforms to include (`ALL` = no filter) |
 | `SEARCH_PROVIDER_ORDER` | `brave,tavily,deepseek` | Search backends in fallback order; only providers with a key are enabled |
 | `SEARCH_QUERIES_PER_SUBJECT` | `3` | Search queries issued per subject (third uses `site:` official/Chinese site) |
-| `MAX_SEARCH_CALLS` | `10` | Search-query budget per run (all providers/subjects); already precise subjects skip searching |
+| `MAX_SEARCH_CALLS` | `10` | Fixed-pipeline search-query budget per run (ignored when `AGENT_MODE=true`); already precise subjects skip searching |
 | `SEARCH_FALLBACK_ON_EMPTY` | `false` | Also try the next provider when a provider returns zero results |
 | `SEARCH_TIMEOUT_SECS` | `20` | Per search request timeout |
 | `BRAVE_API_KEY` / `_FILE` | unset | Brave Search API key |
@@ -99,8 +100,18 @@ instead of `NAME` (whitespace-only files are treated as unset).
 | `LLM_MODEL` | unset | Extraction fallback model (all three of LLM_BASE_URL/LLM_API_KEY/LLM_MODEL must be set) |
 | `LLM_SESSION_ID` | empty | OpenCode Go session id; when empty a stable id is generated and persisted in `DATA_DIR/llm-session-id` |
 | `LLM_BATCH_SIZE` | `8` | Subjects per LLM request |
-| `MAX_LLM_CALLS` | `40` | LLM request budget per run |
+| `MAX_LLM_CALLS` | `40` | Batched LLM-fallback request budget per run (non-agent mode) |
 | `LLM_MAX_INPUT_CHARS` | `1200` | Text sent per subject to the LLM |
+| `AGENT_MODE` | `false` | Let the LLM drive `search`/`fetch`/`submit` tools for unresolved subjects; requires all three `LLM_*` settings, otherwise the fixed pipeline runs |
+| `AGENT_MAX_SEARCHES_PER_SUBJECT` | `4` | Hard search-tool limit for one subject's agent session |
+| `AGENT_MAX_SEARCHES_PER_RUN` | `40` | Hard search-tool limit shared by all agent sessions in one run |
+| `AGENT_MAX_FETCHES_PER_SUBJECT` | `3` | Hard fetch-tool limit for one subject's agent session (re-fetching an already fetched URL is free) |
+| `AGENT_MAX_FETCHES_PER_RUN` | `30` | Hard fetch-tool limit shared by one run |
+| `AGENT_MAX_LLM_CALLS_PER_SUBJECT` | `8` | Hard model-turn limit for one subject's agent loop |
+| `AGENT_MAX_LLM_CALLS_PER_RUN` | `60` | Hard model-turn limit shared by one run |
+| `AGENT_TIMEOUT_SECS` | `120` | Wall-clock deadline for one subject's agent session |
+| `AGENT_MEMORY` | `true` | Remember rejected submits, failed searches/fetches and unresolved conclusions per subject across runs |
+| `AGENT_MEMORY_ITEMS` | `4` | Most recent remembered issues injected into one subject's prompt (clamped 1-8) |
 | `FETCH_TIMEOUT_SECS` | `15` | Page fetch timeout |
 | `FETCH_CONCURRENCY` | `4` | Max concurrent page fetches (clamped 1-8) |
 | `FETCH_MIN_INTERVAL_MS` | `300` | Global minimum interval between page fetches |
@@ -171,6 +182,77 @@ DeepSeek search uses the official server-side API by default:
   It is a routing id, not a secret, and is never printed with a key.
 - Enable the fallback with all three of `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL`;
   `MAX_LLM_CALLS` and `LLM_BATCH_SIZE` bound cost.
+
+### Agent mode (`AGENT_MODE=true`)
+
+In agent mode the LLM is no longer a one-shot JSON extractor. Subjects already
+precisely confirmed in saved state are still skipped; every other selected
+subject gets a bounded tool-calling session against the same LLM endpoint
+instead of the fixed query templates. `AGENT_MODE=true` alone is not enough: all three of
+`LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` must be configured, otherwise AirRadar
+keeps the fixed rule-first pipeline. The agent tools are:
+
+| Tool | Result / validation |
+| --- | --- |
+| `search(query)` | Calls the configured search router and returns title, URL, snippet and provider (max 10 results, snippets capped at 400 chars). Every response carries `budget.subject` and `budget.run` as `{limit,used,remaining,exhausted}`. |
+| `fetch(url)` | Fetches one http(s) URL (blocked hosts rejected), returns normalized page text (up to 9000 chars shown, `truncated` flagged), status and `budget`. Re-fetching a URL already fetched in the same subject session returns the cached result without consuming budget. |
+| `submit(args)` | The only exit. Accepts either a complete `weekday` (1-7, JST) + `time` (HH:MM JST) with source quotes, or an explicit unresolved conclusion (`weekday=null, time=null, sources=[]`). |
+
+**Hard budgets and visible usage.** Search and fetch both have a per-subject
+cap and a shared per-run cap. A valid call consumes one unit even if the
+provider fails or returns nothing. A rejected call (invalid arguments, blocked
+host, or an already exhausted budget) consumes nothing. When a cap is reached
+the tool does not silently return an empty list: it returns `ok:false` with an
+actionable message, for example:
+
+```json
+{
+  "ok": false,
+  "error": "search_limit_exhausted",
+  "message": "Search limit reached for this subject: 4 of 4 searches already used and 0 remain. Do not call search again for this subject. ... call submit ...",
+  "results": [],
+  "budget": {
+    "subject": {"limit": 4, "used": 4, "remaining": 0, "exhausted": true},
+    "run": {"limit": 40, "used": 4, "remaining": 36, "exhausted": false}
+  }
+}
+```
+
+The same accounting is attached to every successful and failed search/fetch
+response, so the model always sees the remaining quota before choosing its next
+step. Other search errors are `search_failed` (all providers failed) and
+`search_unavailable` (no provider configured); a failed fetch returns
+`fetch_failed`. The run-wide error `search_limit_exhausted` says the limit is
+shared by the entire run and tells the model to finish with the evidence it
+already has.
+
+**Verbatim evidence only.** `submit` only records a slot candidate when every
+`sources[i].url` was actually returned by `search` or `fetch` in that same
+session, and every `sources[i].quote` (8-300 chars, whitespace normalized)
+occurs verbatim inside that URL's returned snippet or fetched page text. A
+paraphrased quote, invented URL or misremembered time is rejected with
+`quote_not_found` / `url_not_in_evidence` and a retry prompt. Accepted sources
+keep their real domain/provider attribution, so one domain still counts once;
+the existing cross-source verifier decides confidence, conflicts and
+publication exactly as in the rules path. Late-night source notation such as
+Saturday 25:15 is normalized by the server to Sunday 01:15 (day shift +1).
+Deterministic extractors still run on the returned snippets/pages as a safety
+net, and an agent timeout/error never deletes previously published state.
+
+**Cross-run memory.** With `AGENT_MEMORY=true` (default) the agent keeps a
+small per-subject history in a SQLite database, `DATA_DIR/agent-memory.db`
+(bundled SQLite, WAL mode): rejected submit errors, failed search queries,
+failed fetches (with the failing URL/domain), no-tool-call turns, request
+failures, timeouts, and explicit unresolved conclusions. On the next run the
+most recent `AGENT_MEMORY_ITEMS` (default 4) issues are injected into that
+subject's prompt, marked as untrusted notes, so the model avoids repeating the
+same dead URL, bad query or quote mistake. Identical issues are upserted and
+only bump an attempt counter; entries are trimmed to the newest per subject and
+expire after 120 days. A corrupt database is moved aside
+(`agent-memory.corrupt-<timestamp>.db`) and recreated; persistence failures
+never fail a run. An `agent-memory.json` left by an earlier build is imported
+once and renamed to `agent-memory.json.migrated`. Set `AGENT_MEMORY=false` to
+start every subject without history.
 
 ## Season naming
 
