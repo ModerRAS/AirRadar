@@ -83,7 +83,7 @@ jobs:
       MAX_SUBJECTS_PER_RUN: ${{ vars.MAX_SUBJECTS_PER_RUN || '120' }}
       MAX_SEARCH_CALLS: ${{ vars.MAX_SEARCH_CALLS || '10' }}
       MAX_LLM_CALLS: ${{ vars.MAX_LLM_CALLS || '40' }}
-      AGENT_MODE: ${{ vars.AGENT_MODE || 'false' }}
+      AGENT_MODE: ${{ vars.AGENT_MODE || 'true' }}
       AGENT_MAX_SEARCHES_PER_SUBJECT: ${{ vars.AGENT_MAX_SEARCHES_PER_SUBJECT || '4' }}
       AGENT_MAX_SEARCHES_PER_RUN: ${{ vars.AGENT_MAX_SEARCHES_PER_RUN || '40' }}
       AGENT_MAX_FETCHES_PER_SUBJECT: ${{ vars.AGENT_MAX_FETCHES_PER_SUBJECT || '3' }}

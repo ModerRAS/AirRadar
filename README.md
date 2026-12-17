@@ -7,8 +7,9 @@ fetches and parses schedule pages, cross-checks independent sources and
 publishes a small JSON schedule with a JST weekday + clock time.
 
 - No third-party app backend, no headless browser, no database server.
-- Rules-first extraction with an optional batched LLM fallback, plus an optional
-  tool-calling search agent (`AGENT_MODE=true`) with hard per-subject/run budgets.
+- Rules-first extraction plus a tool-calling search agent (`AGENT_MODE`, default
+  `true` whenever the LLM settings are present) with hard per-subject/run budgets;
+  `AGENT_MODE=false` restores the fixed templates + one-shot batched LLM fallback.
 - Memory-capped Docker Swarm service (128 MB deploy limit) with a tiny HTTP API.
 - MIT licensed; the repository contains **no secrets**.
 
@@ -20,7 +21,7 @@ Bangumi API ──▶ subject list (season, id/name/name_cn/air_date/images)
       ├─▶ snippets + candidate URLs
       ├─▶ HTTP fetch (rate limited, 4 concurrent, 15 s timeout, 200 KB cap, disk cache)
       ├─▶ HTML -> plain text
-      ├─▶ rule extraction (JP/ZH/EN patterns) ──▶ optional LLM fallback (batched)
+      ├─▶ rule extraction (JP/ZH/EN patterns) ──▶ agent tools (default) or batched LLM fallback
       ├─▶ cross-source verification (independence = domain) ──▶ confidence + review queue
       └─▶ /data/state.json, /data/schedule/<season>.json, /data/review.{json,md}
 ```
@@ -95,14 +96,14 @@ instead of `NAME` (whitespace-only files are treated as unset).
 | `DEEPSEEK_SEARCH_URL` | `https://api.deepseek.com/v1/tools/search` | Official DeepSeek server-side Search API (`/chat/completions` keeps the legacy prompt search) |
 | `DEEPSEEK_SEARCH_COUNT` | `12` | Results per DeepSeek search query (1-50) |
 | `DEEPSEEK_SEARCH_MODEL` | `deepseek-chat` | Only for legacy `/chat/completions` prompt search |
-| `LLM_BASE_URL` | unset | OpenAI-compatible extraction fallback base URL |
-| `LLM_API_KEY` / `_FILE` | unset | Extraction fallback key (OpenCode Go subscription key; independent from search keys) |
-| `LLM_MODEL` | unset | Extraction fallback model (all three of LLM_BASE_URL/LLM_API_KEY/LLM_MODEL must be set) |
+| `LLM_BASE_URL` | unset | OpenAI-compatible LLM base URL (agent tools, or extraction fallback when `AGENT_MODE=false`) |
+| `LLM_API_KEY` / `_FILE` | unset | LLM key for the agent/fallback (OpenCode Go subscription key; independent from search keys) |
+| `LLM_MODEL` | unset | LLM model for the agent/fallback (all three of LLM_BASE_URL/LLM_API_KEY/LLM_MODEL must be set) |
 | `LLM_SESSION_ID` | empty | OpenCode Go session id; when empty a stable id is generated and persisted in `DATA_DIR/llm-session-id` |
 | `LLM_BATCH_SIZE` | `8` | Subjects per LLM request |
 | `MAX_LLM_CALLS` | `40` | Batched LLM-fallback request budget per run (non-agent mode) |
 | `LLM_MAX_INPUT_CHARS` | `1200` | Text sent per subject to the LLM |
-| `AGENT_MODE` | `false` | Let the LLM drive `search`/`fetch`/`submit` tools for unresolved subjects; requires all three `LLM_*` settings, otherwise the fixed pipeline runs |
+| `AGENT_MODE` | `true` | Let the LLM drive `search`/`fetch`/`submit` tools for unresolved subjects; requires all three `LLM_*` settings, otherwise the fixed pipeline runs. Set `false` for the fixed templates + one-shot batched LLM fallback |
 | `AGENT_MAX_SEARCHES_PER_SUBJECT` | `4` | Hard search-tool limit for one subject's agent session |
 | `AGENT_MAX_SEARCHES_PER_RUN` | `40` | Hard search-tool limit shared by all agent sessions in one run |
 | `AGENT_MAX_FETCHES_PER_SUBJECT` | `3` | Hard fetch-tool limit for one subject's agent session (re-fetching an already fetched URL is free) |
@@ -167,7 +168,7 @@ DeepSeek search uses the official server-side API by default:
 - A URL containing `/chat/completions` keeps the legacy prompt-based search for
   backwards compatibility; the default is the official tools API.
 
-### OpenCode Go (LLM extraction fallback)
+### OpenCode Go (LLM for agent mode or extraction fallback)
 
 - Base URL: `https://opencode.ai/inference/go/v1` (OpenAI-compatible
   `/chat/completions`; the Anthropic-style base is not used by AirRadar).
@@ -180,15 +181,19 @@ DeepSeek search uses the official server-side API by default:
   `DATA_DIR/llm-session-id` → generated once and written atomically. The id is
   stable across restarts and redeploys because `/data` is a Docker volume.
   It is a routing id, not a secret, and is never printed with a key.
-- Enable the fallback with all three of `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL`;
-  `MAX_LLM_CALLS` and `LLM_BATCH_SIZE` bound cost.
+- Enable the agent (or fallback) with all three of
+  `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL`. Agent budgets bound cost by default;
+  when `AGENT_MODE=false`, `MAX_LLM_CALLS` and `LLM_BATCH_SIZE` bound the
+  one-shot batched fallback.
 
-### Agent mode (`AGENT_MODE=true`)
+### Agent mode (`AGENT_MODE=true`, default)
 
 In agent mode the LLM is no longer a one-shot JSON extractor. Subjects already
 precisely confirmed in saved state are still skipped; every other selected
 subject gets a bounded tool-calling session against the same LLM endpoint
-instead of the fixed query templates. `AGENT_MODE=true` alone is not enough: all three of
+instead of the fixed query templates. Agent mode is on by default; set
+`AGENT_MODE=false` to use the fixed templates plus the one-shot batched LLM
+fallback. Agent mode alone is not enough: all three of
 `LLM_BASE_URL`/`LLM_API_KEY`/`LLM_MODEL` must be configured, otherwise AirRadar
 keeps the fixed rule-first pipeline. The agent tools are:
 

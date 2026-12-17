@@ -266,7 +266,7 @@ impl Config {
         let history_keep = clamp(parse_or(&map, "HISTORY_KEEP", 10usize)?, 1, 10);
         let max_llm_calls = clamp(parse_or(&map, "MAX_LLM_CALLS", 40usize)?, 0, 100);
         let max_search_calls = clamp(parse_or(&map, "MAX_SEARCH_CALLS", 10usize)?, 0, 2000);
-        let agent_mode = parse_bool_or(&map, "AGENT_MODE", false)?;
+        let agent_mode = parse_bool_or(&map, "AGENT_MODE", true)?;
         let agent_max_searches_per_subject = clamp(
             parse_or(&map, "AGENT_MAX_SEARCHES_PER_SUBJECT", 4usize)?,
             0,
@@ -485,7 +485,7 @@ mod tests {
         assert_eq!(config.max_subjects_per_run, 120);
         assert_eq!(config.max_search_calls, 10);
         assert_eq!(config.max_llm_calls, 40);
-        assert!(!config.agent_mode);
+        assert!(config.agent_mode);
         assert_eq!(config.agent_max_searches_per_subject, 4);
         assert_eq!(config.agent_max_searches_per_run, 40);
         assert_eq!(config.agent_max_fetches_per_subject, 3);
@@ -667,5 +667,11 @@ mod tests {
         assert!(!config.agent_memory);
         assert_eq!(config.agent_memory_items, 8);
         assert!(Config::from_pairs(&pairs(&[("AGENT_MODE", "sometimes")])).is_err());
+    }
+
+    #[test]
+    fn agent_mode_can_be_disabled_explicitly() {
+        let config = Config::from_pairs(&pairs(&[("AGENT_MODE", "false")])).unwrap();
+        assert!(!config.agent_mode);
     }
 }
