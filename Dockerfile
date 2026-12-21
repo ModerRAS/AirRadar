@@ -14,6 +14,7 @@ RUN mkdir -p src \
 
 # 2) Compile the real crate.
 COPY src ./src
+COPY web ./web
 # The stub binary from the dependency-cache stage must not survive into the real
 # build. BuildKit preserves source mtimes, so Cargo can otherwise consider the
 # stub up to date and ship a binary whose main() is empty.

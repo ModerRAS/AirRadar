@@ -11,7 +11,7 @@ use airradar::config::Config;
 use airradar::model::{RunSummary, ScheduleFile};
 use airradar::store::Store;
 use axum::body::Body;
-use axum::http::{Request, StatusCode};
+use axum::http::{HeaderMap, Request, StatusCode};
 use axum::Router;
 use chrono::Utc;
 use serde_json::{json, Value};
@@ -108,6 +108,25 @@ async fn call(router: Router, method: &str, uri: &str, token: Option<&str>) -> (
         .expect("body");
     let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, value)
+}
+
+async fn raw_call(router: Router, method: &str, uri: &str) -> (StatusCode, HeaderMap, String) {
+    let request = Request::builder()
+        .method(method)
+        .uri(uri)
+        .body(Body::empty())
+        .expect("valid request");
+    let response = router.oneshot(request).await.expect("router call");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = axum::body::to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .expect("body");
+    (
+        status,
+        headers,
+        String::from_utf8_lossy(&bytes).into_owned(),
+    )
 }
 
 #[tokio::test]
@@ -353,4 +372,79 @@ async fn review_state_last_run_is_surfaced() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["lastRun"]["runId"], "20261118T050000Z-deadbeef");
     assert_eq!(body["lastRun"]["itemsPublished"], 3);
+}
+
+#[tokio::test]
+async fn seasons_lists_published_archives_newest_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = state_with(dir.path(), MockController::new());
+    let router = airradar::api::router(state.clone());
+
+    let (status, body) = call(router.clone(), "GET", "/api/seasons", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["seasons"], json!([]));
+    assert!(body["latest"].is_null());
+
+    let older = ScheduleFile {
+        season: "2025-fall".to_string(),
+        ..sample_schedule()
+    };
+    let newer = ScheduleFile {
+        season: "2026-fall".to_string(),
+        ..sample_schedule()
+    };
+    state.store.publish(&older, 10).unwrap();
+    state.store.publish(&newer, 10).unwrap();
+
+    let (status, body) = call(router, "GET", "/api/seasons", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["seasons"], json!(["2026-fall", "2025-fall"]));
+    assert_eq!(body["latest"], "2026-fall");
+}
+
+#[tokio::test]
+async fn web_index_is_embedded_html_with_security_headers() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = airradar::api::router(state_with(dir.path(), MockController::new()));
+    let (status, headers, body) = raw_call(router, "GET", "/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers["content-type"].to_str().unwrap(),
+        "text/html; charset=utf-8"
+    );
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert_eq!(headers["x-frame-options"], "DENY");
+    assert_eq!(headers["cache-control"], "no-cache");
+    let csp = headers["content-security-policy"].to_str().unwrap();
+    assert!(csp.contains("default-src 'self'"));
+    assert!(csp.contains("script-src 'self'"));
+    assert!(csp.contains("frame-ancestors 'none'"));
+    assert!(body.contains("<title>AirRadar"));
+    assert!(body.contains("/assets/app.js"));
+    assert!(body.contains("新番放送"));
+}
+
+#[tokio::test]
+async fn web_assets_are_served_with_correct_types() {
+    let dir = tempfile::tempdir().unwrap();
+    let router = airradar::api::router(state_with(dir.path(), MockController::new()));
+
+    let (status, headers, css) = raw_call(router.clone(), "GET", "/assets/app.css").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/css; charset=utf-8");
+    assert!(css.contains(".week-grid"));
+
+    let (status, headers, js) = raw_call(router.clone(), "GET", "/assets/app.js").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "text/javascript; charset=utf-8");
+    assert!(js.contains("preferredTitle"));
+
+    let (status, headers, icon) = raw_call(router.clone(), "GET", "/favicon.svg").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "image/svg+xml");
+    assert!(icon.contains("<svg"));
+
+    let (status, _, body) = raw_call(router, "GET", "/assets/missing.js").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(body.contains("\"not_found\""));
 }

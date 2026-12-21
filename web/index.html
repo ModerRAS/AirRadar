@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#070d18">
+  <meta name="description" content="AirRadar 新番放送时间表：按日本时间 JST 整理的每周动画放送时刻，附带 Bangumi 封面与中文标题。">
+  <title>AirRadar · 新番放送时间表</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/assets/app.css">
+  <script src="/assets/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#timetable">跳到每周放送时间表</a>
+  <div class="backdrop" aria-hidden="true"></div>
+
+  <header class="site-header">
+    <div class="page-width header-inner">
+      <a class="brand" href="/" aria-label="AirRadar 新番放送时间表">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none">
+            <circle cx="20" cy="20" r="15" stroke="currentColor" stroke-opacity=".35" stroke-width="1.6"/>
+            <circle cx="20" cy="20" r="9" stroke="currentColor" stroke-opacity=".55" stroke-width="1.6"/>
+            <path d="M20 20 32.5 9.5" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"/>
+            <circle cx="20" cy="20" r="2.4" fill="currentColor"/>
+            <circle cx="28.4" cy="14.6" r="1.9" fill="currentColor"/>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <span class="brand-name">AirRadar</span>
+          <span class="brand-sub">新番放送雷达</span>
+        </span>
+      </a>
+      <div class="header-meta">
+        <span class="jst-clock" title="日本标准时间（Asia/Tokyo，UTC+9，无夏令时）">
+          <span class="clock-dot" aria-hidden="true"></span>
+          <span id="clock-text">JST --:--</span>
+        </span>
+      </div>
+    </div>
+  </header>
+
+  <main class="page-width">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <p class="eyebrow hero-eyebrow">ANIME BROADCAST TIMETABLE</p>
+        <h1 id="hero-title">新番放送<span>时间表</span></h1>
+        <p class="lede">按日本时间整理的每周放送时刻，每一部都带着 Bangumi 封面与中文标题。<span class="nowrap">哪一天、几点、追哪一部</span>，一眼就有答案。</p>
+        <ul class="hero-chips" aria-label="页面内容">
+          <li>每周放送安排</li>
+          <li>Bangumi 封面</li>
+          <li>中文标题优先</li>
+        </ul>
+      </div>
+      <div class="hero-radar" aria-hidden="true">
+        <div class="radar-dial">
+          <span class="radar-ring ring-1"></span>
+          <span class="radar-ring ring-2"></span>
+          <span class="radar-ring ring-3"></span>
+          <span class="radar-ring ring-4"></span>
+          <span class="radar-cross"></span>
+          <span class="radar-sweep"></span>
+          <span class="radar-blip blip-1"></span>
+          <span class="radar-blip blip-2"></span>
+          <span class="radar-blip blip-3"></span>
+          <span class="radar-blip blip-4"></span>
+          <span class="radar-origin"></span>
+        </div>
+        <div class="radar-readout"><span class="readout-dot"></span><b>SCANNING</b><span>ON AIR · JST</span></div>
+      </div>
+    </section>
+
+    <section class="controls" aria-label="时间表筛选与季度选择">
+      <div class="control-field season-field">
+        <label class="control-label" for="season-select">放送季度</label>
+        <div class="select-wrap">
+          <select id="season-select" disabled>
+            <option value="">正在读取季度…</option>
+          </select>
+          <svg class="select-chevron" viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m5 7.5 5 5 5-5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </div>
+      </div>
+      <div class="control-field search-field">
+        <label class="control-label" for="search-input">搜索作品</label>
+        <div class="search-wrap">
+          <svg class="search-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="5.8" stroke="currentColor" stroke-width="1.7"/><path d="m13.4 13.4 3.6 3.6" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          <input id="search-input" type="search" placeholder="搜索中文名或原名…" autocomplete="off" spellcheck="false" enterkeyhint="search" disabled>
+          <button id="search-clear" class="search-clear" type="button" aria-label="清除搜索" title="清除搜索" hidden>
+            <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><path d="m6 6 8 8M14 6l-8 8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="control-field filter-field">
+        <span class="control-label" id="filter-label">时刻状态</span>
+        <div class="segmented" role="group" aria-labelledby="filter-label">
+          <button class="seg-btn" type="button" data-filter="all" aria-pressed="true">全部</button>
+          <button class="seg-btn" type="button" data-filter="confirmed" aria-pressed="false">已确认</button>
+          <button class="seg-btn" type="button" data-filter="pending" aria-pressed="false">待定 / 存疑</button>
+        </div>
+      </div>
+      <p class="controls-result" id="result-count" role="status" aria-live="polite">正在读取时间表…</p>
+    </section>
+
+    <section class="overview" id="overview" aria-label="本季概览" hidden>
+      <div class="season-card">
+        <div class="season-card-top">
+          <span class="eyebrow-sm">SELECTED SEASON</span>
+          <span class="season-badge" id="season-badge">最新发布</span>
+        </div>
+        <h2 id="season-title">新番放送</h2>
+        <p class="season-range" id="season-range"></p>
+      </div>
+      <div class="stat-card">
+        <span class="stat-label">收录作品</span>
+        <div class="stat-value"><strong id="stat-total">0</strong><span class="stat-unit">部</span></div>
+        <span class="stat-sub">本季已整理放送</span>
+      </div>
+      <div class="stat-card stat-confirmed">
+        <span class="stat-label">已确认时刻</span>
+        <div class="stat-value"><strong id="stat-confirmed">0</strong><span class="stat-unit">部</span></div>
+        <span class="stat-sub">可直接照着追番</span>
+      </div>
+      <div class="stat-card stat-pending">
+        <span class="stat-label">待定 / 存疑</span>
+        <div class="stat-value"><strong id="stat-pending">0</strong><span class="stat-unit">部</span></div>
+        <span class="stat-sub">放送时刻仍待确认</span>
+      </div>
+      <div class="stat-card stat-updated">
+        <span class="stat-label">数据更新</span>
+        <div class="stat-value"><strong id="stat-updated-date">--</strong></div>
+        <span class="stat-sub" id="stat-updated-time">JST</span>
+      </div>
+    </section>
+
+    <section class="timetable-section" id="timetable" aria-labelledby="timetable-heading">
+      <div class="section-head">
+        <div>
+          <p class="eyebrow-sm">WEEKLY SCHEDULE</p>
+          <h2 id="timetable-heading">每周放送时刻</h2>
+        </div>
+        <p class="timezone-note">
+          <svg viewBox="0 0 20 20" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="7.2" stroke="currentColor" stroke-width="1.6"/><path d="M10 6v4.2l2.8 1.7" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          全部时间为日本时间 JST（UTC+9）
+        </p>
+      </div>
+
+      <div id="state-loading" class="skeleton-grid" role="status" aria-label="正在加载时间表">
+        <div class="skeleton-col"><span class="skeleton-line w-50"></span><span class="skeleton-poster"></span><span class="skeleton-line w-80"></span><span class="skeleton-poster short"></span></div>
+        <div class="skeleton-col"><span class="skeleton-line w-50"></span><span class="skeleton-poster"></span><span class="skeleton-line w-80"></span><span class="skeleton-poster short"></span></div>
+        <div class="skeleton-col"><span class="skeleton-line w-50"></span><span class="skeleton-poster"></span><span class="skeleton-line w-80"></span><span class="skeleton-poster short"></span></div>
+        <div class="skeleton-col"><span class="skeleton-line w-50"></span><span class="skeleton-poster"></span><span class="skeleton-line w-80"></span><span class="skeleton-poster short"></span></div>
+        <div class="skeleton-col"><span class="skeleton-line w-50"></span><span class="skeleton-poster"></span><span class="skeleton-line w-80"></span><span class="skeleton-poster short"></span></div>
+        <div class="skeleton-col"><span class="skeleton-line w-50"></span><span class="skeleton-poster"></span><span class="skeleton-line w-80"></span><span class="skeleton-poster short"></span></div>
+        <div class="skeleton-col"><span class="skeleton-line w-50"></span><span class="skeleton-poster"></span><span class="skeleton-line w-80"></span><span class="skeleton-poster short"></span></div>
+      </div>
+
+      <div id="state-empty" class="state-panel" hidden>
+        <div class="state-art" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="24" stroke="currentColor" stroke-opacity=".28" stroke-width="1.6"/><circle cx="32" cy="32" r="15" stroke="currentColor" stroke-opacity=".5" stroke-width="1.6" stroke-dasharray="4 5"/><path d="M32 32 51 17" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="32" cy="32" r="3" fill="currentColor"/><circle cx="42" cy="24" r="2" fill="currentColor"/></svg>
+        </div>
+        <p class="eyebrow-sm">NO SIGNAL YET</p>
+        <h3>时间表还在路上</h3>
+        <p class="state-copy">还没有已发布的放送时间表。等收集任务完成并发布数据后，这里就会出现带 Bangumi 封面和中文标题的每周时刻表。</p>
+        <button class="action-btn ghost" type="button" id="empty-retry">重新检查</button>
+      </div>
+
+      <div id="state-error" class="state-panel" hidden>
+        <div class="state-art is-warn" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none"><circle cx="32" cy="32" r="24" stroke="currentColor" stroke-opacity=".3" stroke-width="1.6"/><path d="M32 20v16" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><circle cx="32" cy="43" r="2" fill="currentColor"/></svg>
+        </div>
+        <p class="eyebrow-sm">SIGNAL INTERRUPTED</p>
+        <h3>信号暂时中断</h3>
+        <p class="state-copy" id="error-copy">读取时间表时出了点问题，请稍后再试。</p>
+        <button class="action-btn" type="button" id="error-retry">重新加载</button>
+      </div>
+
+      <div id="state-no-results" class="state-panel compact" hidden>
+        <div class="state-art" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none"><circle cx="27" cy="27" r="15" stroke="currentColor" stroke-opacity=".55" stroke-width="2"/><path d="m38.5 38.5 12 12" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/><path d="M21 27h12" stroke="currentColor" stroke-opacity=".65" stroke-width="2" stroke-linecap="round"/></svg>
+        </div>
+        <h3>没有找到匹配的作品</h3>
+        <p class="state-copy">换个关键词试试，或者清除搜索与筛选条件，查看本季全部放送。</p>
+        <button class="action-btn ghost" type="button" id="clear-filters">清除搜索与筛选</button>
+      </div>
+
+      <div id="timetable-content" hidden>
+        <div class="day-tabs" id="day-tabs" role="group" aria-label="选择星期"></div>
+        <div class="week-grid" id="week-grid"></div>
+      </div>
+
+      <div class="legend" aria-label="标记说明">
+        <span class="legend-item"><span class="tag tag-high">多源确认</span><span>两个及以上独立来源一致</span></span>
+        <span class="legend-item"><span class="tag tag-medium">单源收录</span><span>来自一个独立来源</span></span>
+        <span class="legend-item"><span class="tag tag-unknown">仅知星期</span><span>放送时刻尚未确认</span></span>
+        <span class="legend-item"><span class="tag tag-disputed">来源存疑</span><span>来源有冲突，已取多数结果</span></span>
+        <span class="legend-item legend-hint">点击作品卡片可前往 Bangumi 查看详情</span>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="page-width footer-inner">
+      <div class="footer-brand">
+        <span class="footer-name">AirRadar</span>
+        <p>自动整理新番放送时刻的雷达 · 作品信息与封面来自 <a href="https://bgm.tv" target="_blank" rel="noopener noreferrer">Bangumi</a></p>
+      </div>
+      <div class="footer-links">
+        <a href="/api/schedule/latest" target="_blank" rel="noopener noreferrer">JSON API</a>
+        <span aria-hidden="true">·</span>
+        <a href="/health" target="_blank" rel="noopener noreferrer">服务状态</a>
+        <span aria-hidden="true">·</span>
+        <span>JST (UTC+9)</span>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
