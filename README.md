@@ -10,7 +10,8 @@ publishes a small JSON schedule with a JST weekday + clock time.
 - Rules-first extraction plus a tool-calling search agent (`AGENT_MODE`, default
   `true` whenever the LLM settings are present) with hard per-subject/run budgets;
   `AGENT_MODE=false` restores the fixed templates + one-shot batched LLM fallback.
-- Memory-capped Docker Swarm service (128 MB deploy limit) with a tiny HTTP API.
+- Memory-capped Docker Swarm service (128 MB deploy limit) with a tiny HTTP API
+  and an embedded weekly timetable web page (Bangumi covers + Chinese titles).
 - MIT licensed; the repository contains **no secrets**.
 
 ## How it works
@@ -32,13 +33,24 @@ the same process runs a tokio interval timer (`REFRESH_HOURS`, jitter ±10%),
 exposes `POST /admin/refresh`, and supports a one-shot `--once` CLI mode for
 manual jobs and debugging.
 
-## HTTP API
+## Web timetable & HTTP API
+
+The binary serves a web timetable at `/` (for example
+`http://localhost:8080/`). Pick a season to see every published row laid out
+Monday to Sunday in JST, with its Bangumi cover, Chinese title (original title
+underneath), airtime and confidence badges. The page supports search, an
+airtime-status filter, a mobile day switcher and `?season=2026-fall` links.
+It is plain HTML/CSS/JS compiled into the Rust binary with `include_str!` — no
+Node build step and no extra static volume. Covers are loaded directly from
+Bangumi; a broken or missing image falls back to a generated monogram tile.
 
 | Method | Path | Description |
 | --- | --- | --- |
+| GET | `/` | Weekly timetable web page (Chinese UI, JST) |
 | GET | `/health` | Liveness + version + uptime (no auth) |
 | GET | `/api/schedule/latest` | Most recently published schedule |
 | GET | `/api/schedule?season=2026-fall` | Schedule for a specific season |
+| GET | `/api/seasons` | Published seasons for the picker, newest first |
 | GET | `/api/status` | Last run, next run, provider/cache stats, data version |
 | POST | `/admin/refresh[?season=2026-fall]` | Trigger a background collection (202) |
 
@@ -59,7 +71,7 @@ curl -fsS https://schedule.example.com/api/schedule/latest
 # Rust 1.85+ (developed with 1.99); no database or browser required.
 cargo test
 cargo run -- --once --max-subjects 3      # one collection, pretty JSON summary
-cargo run                                 # web service on :8080
+cargo run                                 # web service on :8080, timetable at /
 curl -fsS http://127.0.0.1:8080/health
 ```
 

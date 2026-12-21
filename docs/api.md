@@ -4,8 +4,10 @@ Base URL: the public Traefik host chosen at deploy time (for example
 `https://schedule.example.com`). The container itself listens on
 `0.0.0.0:8080`.
 
-All responses are JSON. Times are ISO-8601 UTC unless the field says otherwise;
-schedule rows are always **JST (UTC+9, no DST)**.
+API responses (everything under `/api` and `/admin`) are JSON. The same process
+also serves the human-facing web timetable at `/` and its embedded assets under
+`/assets/`. Times are ISO-8601 UTC unless the field says otherwise; schedule
+rows are always **JST (UTC+9, no DST)**.
 
 ## Conventions
 
@@ -29,6 +31,39 @@ Common error codes: `no_schedule_data`, `season_not_found`,
 `missing_season`, `invalid_season`, `unauthorized`,
 `admin_disabled`, `refresh_in_progress`, `not_found`,
 `internal_error`.
+
+## GET / (web timetable)
+
+No auth. Returns the Chinese-language single-page timetable as
+`text/html; charset=utf-8`. The page fetches `/api/seasons` and the schedule
+endpoints above; it does not write anything. Assets are compiled into the
+binary and served at `/assets/app.css`, `/assets/app.js` and `/favicon.svg`.
+
+- Weekly columns Monday–Sunday (`weekday` 1–7), each sorted by `time` (rows
+  without a known time go last). Today is highlighted in JST.
+- Each card shows the Bangumi `image` (external HTTPS image, loaded directly
+  with `referrerpolicy="no-referrer"`), `nameCn` as the title (falling back to
+  `name`; the original is shown underneath only when it differs from the
+  title), the JST `time` and confidence/disputed badges.
+- Search matches `nameCn` and `name`; the status filter separates confirmed
+  airtimes from pending or disputed rows. Clicking a card opens
+  `https://bgm.tv/subject/<subjectId>` in a new tab.
+- HTML responses carry a restrictive `Content-Security-Policy` (scripts,
+  styles and API calls only from this origin; images from HTTPS or data) plus
+  `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: strict-origin-when-cross-origin` and `Cache-Control: no-cache`.
+
+## GET /api/seasons
+
+Published seasons that have a `schedule/<season>.json` file, newest first, plus
+the season currently exposed as `latest` (null before the first publish).
+
+```json
+{
+  "seasons": ["2026-fall", "2026-summer", "2026-spring"],
+  "latest": "2026-fall"
+}
+```
 
 ## GET /health
 

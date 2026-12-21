@@ -24,10 +24,12 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/health", get(health))
         .route("/api/schedule/latest", get(latest_schedule))
         .route("/api/schedule", get(schedule_by_season))
+        .route("/api/seasons", get(seasons))
         .route("/api/status", get(status))
         .route("/admin/refresh", post(admin_refresh))
         .fallback(not_found)
         .with_state(state)
+        .merge(crate::web::router())
 }
 
 /// JSON error payload.
@@ -140,6 +142,28 @@ async fn schedule_by_season(
             Err(ApiError::internal("failed to read schedule data"))
         }
     }
+}
+
+/// Published seasons for the timetable's season picker, newest first.
+async fn seasons(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let latest = state
+        .store
+        .load_latest_schedule()
+        .ok()
+        .flatten()
+        .map(|schedule| schedule.season);
+    let mut available: Vec<String> = state
+        .store
+        .schedule_seasons()
+        .into_iter()
+        .map(|season| season.label())
+        .collect();
+    if let Some(latest_season) = &latest {
+        if !available.contains(latest_season) {
+            available.insert(0, latest_season.clone());
+        }
+    }
+    Json(json!({ "seasons": available, "latest": latest }))
 }
 
 async fn status(State(state): State<Arc<AppState>>) -> Result<Json<Value>, ApiError> {

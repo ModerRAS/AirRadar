@@ -160,6 +160,31 @@ impl Store {
         self.read_json(&self.schedule_path(season))
     }
 
+    /// Published seasons that have a schedule file, newest first.
+    pub fn schedule_seasons(&self) -> Vec<SeasonRef> {
+        let mut seasons: Vec<SeasonRef> = match fs::read_dir(self.schedule_dir()) {
+            Ok(entries) => entries
+                .flatten()
+                .filter_map(|entry| {
+                    let path = entry.path();
+                    if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                        return None;
+                    }
+                    let stem = path.file_stem()?.to_str()?;
+                    if stem == "latest" {
+                        return None;
+                    }
+                    SeasonRef::parse(stem)
+                })
+                .collect(),
+            Err(_) => Vec::new(),
+        };
+        seasons.sort();
+        seasons.reverse();
+        seasons.dedup();
+        seasons
+    }
+
     /// Publish a schedule: season file + latest.json + one history version.
     pub fn publish(&self, schedule: &ScheduleFile, history_keep: usize) -> Result<()> {
         self.ensure_dirs()?;

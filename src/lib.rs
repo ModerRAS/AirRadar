@@ -26,6 +26,7 @@ pub mod season;
 pub mod store;
 pub mod util;
 pub mod verify;
+pub mod web;
 
 /// Crate version from Cargo metadata.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
