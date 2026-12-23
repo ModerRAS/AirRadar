@@ -1,7 +1,8 @@
 //! Embedded single-page web UI: the weekly broadcast timetable and its assets.
 //!
-//! Everything is compiled into the binary with `include_str!`, so deploying the
-//! existing container is enough — no Node build step and no static volume.
+//! Everything is compiled into the binary with `include_str!` / `include_bytes!`,
+//! so deploying the existing container is enough — no Node build step and no
+//! static volume.
 
 use axum::http::{header, HeaderName, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -12,8 +13,10 @@ const INDEX_HTML: &str = include_str!("../web/index.html");
 const APP_CSS: &str = include_str!("../web/app.css");
 const APP_JS: &str = include_str!("../web/app.js");
 const FAVICON_SVG: &str = include_str!("../web/favicon.svg");
+const FONT_ORBITRON: &[u8] = include_bytes!("../web/fonts/orbitron-latin.woff2");
+const FONT_SHARE_TECH: &[u8] = include_bytes!("../web/fonts/share-tech-mono-latin.woff2");
 
-/// The page only loads its own CSS/JS and talks to this origin; posters may
+/// The page only loads its own CSS/JS/fonts and talks to this origin; posters may
 /// come from Bangumi over HTTPS. No inline scripts or styles are needed.
 const CONTENT_SECURITY_POLICY: &str = concat!(
     "default-src 'self'; ",
@@ -27,9 +30,7 @@ const CONTENT_SECURITY_POLICY: &str = concat!(
     "frame-ancestors 'none'"
 );
 
-fn asset(body: &'static str, content_type: &'static str, html: bool) -> Response {
-    let mut response = (StatusCode::OK, body).into_response();
-    let headers = response.headers_mut();
+fn apply_common_headers(headers: &mut axum::http::HeaderMap, content_type: &'static str) {
     headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
     headers.insert(
@@ -40,6 +41,12 @@ fn asset(body: &'static str, content_type: &'static str, html: bool) -> Response
         header::REFERRER_POLICY,
         HeaderValue::from_static("strict-origin-when-cross-origin"),
     );
+}
+
+fn asset(body: &'static str, content_type: &'static str, html: bool) -> Response {
+    let mut response = (StatusCode::OK, body).into_response();
+    let headers = response.headers_mut();
+    apply_common_headers(headers, content_type);
     if html {
         headers.insert(
             HeaderName::from_static("content-security-policy"),
@@ -50,6 +57,12 @@ fn asset(body: &'static str, content_type: &'static str, html: bool) -> Response
             HeaderValue::from_static("DENY"),
         );
     }
+    response
+}
+
+fn binary_asset(body: &'static [u8], content_type: &'static str) -> Response {
+    let mut response = (StatusCode::OK, body).into_response();
+    apply_common_headers(response.headers_mut(), content_type);
     response
 }
 
@@ -69,11 +82,24 @@ async fn favicon() -> Response {
     asset(FAVICON_SVG, "image/svg+xml", false)
 }
 
+async fn font_orbitron() -> Response {
+    binary_asset(FONT_ORBITRON, "font/woff2")
+}
+
+async fn font_share_tech() -> Response {
+    binary_asset(FONT_SHARE_TECH, "font/woff2")
+}
+
 /// Routes for the human-facing web page. Merged before the API's JSON fallback.
 pub fn router() -> Router {
     Router::new()
         .route("/", get(index))
         .route("/assets/app.css", get(app_css))
         .route("/assets/app.js", get(app_js))
+        .route("/assets/fonts/orbitron-latin.woff2", get(font_orbitron))
+        .route(
+            "/assets/fonts/share-tech-mono-latin.woff2",
+            get(font_share_tech),
+        )
         .route("/favicon.svg", get(favicon))
 }

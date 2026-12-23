@@ -36,10 +36,10 @@ manual jobs and debugging.
 ## Web timetable & HTTP API
 
 The binary serves a web timetable at `/` (for example
-`http://localhost:8080/`). Pick a season to see every published row laid out
-Monday to Sunday in JST, with its Bangumi cover, Chinese title (original title
-underneath), airtime and confidence badges. The page supports search, an
-airtime-status filter, a mobile day switcher and `?season=2026-fall` links.
+`http://localhost:8080/`). The page opens on today's JST lineup with large
+Bangumi covers, Chinese titles and airtimes. A weekday rail switches days,
+search looks across the whole season, and an optional week view lists every
+day. It also supports an airtime-status filter and `?season=2026-fall` links.
 It is plain HTML/CSS/JS compiled into the Rust binary with `include_str!` — no
 Node build step and no extra static volume. Covers are loaded directly from
 Bangumi; a broken or missing image falls back to a generated monogram tile.
