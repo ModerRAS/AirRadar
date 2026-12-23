@@ -37,10 +37,13 @@ Common error codes: `no_schedule_data`, `season_not_found`,
 No auth. Returns the Chinese-language single-page timetable as
 `text/html; charset=utf-8`. The page fetches `/api/seasons` and the schedule
 endpoints above; it does not write anything. Assets are compiled into the
-binary and served at `/assets/app.css`, `/assets/app.js` and `/favicon.svg`.
+binary and served at `/assets/app.css`, `/assets/app.js`, `/favicon.svg` and
+the embedded UI fonts under `/assets/fonts/`.
 
-- Weekly columns Monday–Sunday (`weekday` 1–7), each sorted by `time` (rows
-  without a known time go last). Today is highlighted in JST.
+- The page opens on today's JST weekday. A Monday–Sunday rail switches days;
+  an optional week view lists every day. Rows are sorted by `time` (unknown
+  times go last). Today is highlighted in JST, and the next remaining show is
+  featured when its airtime is known.
 - Each card shows the Bangumi `image` (external HTTPS image, loaded directly
   with `referrerpolicy="no-referrer"`), `nameCn` as the title (falling back to
   `name`; the original is shown underneath only when it differs from the

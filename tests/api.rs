@@ -433,6 +433,12 @@ async fn web_assets_are_served_with_correct_types() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(headers["content-type"], "text/css; charset=utf-8");
     assert!(css.contains(".week-grid"));
+    assert!(css.contains(".day-rail"));
+
+    let (status, headers, font) = raw_call(router.clone(), "GET", "/assets/fonts/orbitron-latin.woff2").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers["content-type"], "font/woff2");
+    assert!(!font.is_empty());
 
     let (status, headers, js) = raw_call(router.clone(), "GET", "/assets/app.js").await;
     assert_eq!(status, StatusCode::OK);

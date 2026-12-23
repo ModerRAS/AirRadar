@@ -3,13 +3,13 @@
 
   const WEEKDAYS = [
     null,
-    { cn: '周一', en: 'MON' },
-    { cn: '周二', en: 'TUE' },
-    { cn: '周三', en: 'WED' },
-    { cn: '周四', en: 'THU' },
-    { cn: '周五', en: 'FRI' },
-    { cn: '周六', en: 'SAT' },
-    { cn: '周日', en: 'SUN' },
+    { cn: '周一', en: 'MON', jp: '月' },
+    { cn: '周二', en: 'TUE', jp: '火' },
+    { cn: '周三', en: 'WED', jp: '水' },
+    { cn: '周四', en: 'THU', jp: '木' },
+    { cn: '周五', en: 'FRI', jp: '金' },
+    { cn: '周六', en: 'SAT', jp: '土' },
+    { cn: '周日', en: 'SUN', jp: '日' },
   ];
 
   const SEASON_CN = { winter: '冬季', spring: '春季', summer: '夏季', fall: '秋季' };
@@ -20,6 +20,7 @@
     unknown: { label: '待确认', cls: 'tag-unknown' },
   };
   const FILTERS = ['all', 'confirmed', 'pending'];
+  const VIEWS = ['day', 'week'];
   const JST_OFFSET_MS = 9 * 60 * 60 * 1000;
 
   const byId = (id) => document.getElementById(id);
@@ -30,6 +31,7 @@
     searchInput: byId('search-input'),
     searchClear: byId('search-clear'),
     filterButtons: Array.from(document.querySelectorAll('.seg-btn')),
+    viewButtons: Array.from(document.querySelectorAll('.view-btn')),
     resultCount: byId('result-count'),
     overview: byId('overview'),
     seasonTitle: byId('season-title'),
@@ -51,6 +53,9 @@
     timetableContent: byId('timetable-content'),
     dayTabs: byId('day-tabs'),
     weekGrid: byId('week-grid'),
+    nextUp: byId('next-up'),
+    timetableHeading: byId('timetable-heading'),
+    starfield: byId('starfield'),
   };
 
   const state = {
@@ -60,26 +65,46 @@
     schedule: null,
     query: '',
     filter: 'all',
+    view: 'day',
     activeDay: todayJstWeekday(),
-    dayPicked: false,
+    jumpedDay: false,
     loadToken: 0,
   };
-
-  /* ---------- Formatting helpers (all display times are JST, UTC+9) ---------- */
 
   function pad2(value) {
     return String(value).padStart(2, '0');
   }
 
+  function jstNow() {
+    return new Date(Date.now() + JST_OFFSET_MS);
+  }
+
   function todayJstWeekday() {
-    const jst = new Date(Date.now() + JST_OFFSET_MS);
-    const day = jst.getUTCDay();
+    const day = jstNow().getUTCDay();
     return day === 0 ? 7 : day;
   }
 
+  function jstMinutesNow() {
+    const now = jstNow();
+    return now.getUTCHours() * 60 + now.getUTCMinutes();
+  }
+
+  let lastClockMinute = -1;
+
   function updateClock() {
-    const now = new Date(Date.now() + JST_OFFSET_MS);
-    els.clockText.textContent = `JST ${pad2(now.getUTCHours())}:${pad2(now.getUTCMinutes())}`;
+    const now = jstNow();
+    els.clockText.textContent = `JST ${pad2(now.getUTCHours())}:${pad2(now.getUTCMinutes())}:${pad2(now.getUTCSeconds())}`;
+    const minuteKey = now.getUTCHours() * 60 + now.getUTCMinutes();
+    if (minuteKey !== lastClockMinute) {
+      lastClockMinute = minuteKey;
+      if (state.schedule && !els.timetableContent.hidden) renderNextUp();
+      return;
+    }
+    const countdown = els.nextUp.querySelector('[data-countdown]');
+    if (countdown && countdown.dataset.minutes) {
+      const remain = Number(countdown.dataset.minutes) - jstMinutesNow();
+      countdown.textContent = formatCountdown(remain);
+    }
   }
 
   function parseSeason(value) {
@@ -97,7 +122,27 @@
 
   function seasonOptionLabel(raw) {
     const parsed = parseSeason(raw);
-    return parsed ? `${parsed.year} 年 · ${parsed.seasonCn}` : String(raw);
+    return parsed ? `${parsed.year} ${parsed.seasonCn}` : String(raw);
+  }
+
+  function jstDateStamp() {
+    const now = jstNow();
+    return `${now.getUTCFullYear()}-${pad2(now.getUTCMonth() + 1)}-${pad2(now.getUTCDate())}`;
+  }
+
+  function isLiveSeason(schedule) {
+    if (!schedule) return false;
+    if (state.latest && schedule.season !== state.latest) return false;
+    const today = jstDateStamp();
+    if (typeof schedule.seasonStart === 'string' && today < schedule.seasonStart) return false;
+    if (typeof schedule.seasonEnd === 'string' && today > schedule.seasonEnd) return false;
+    return true;
+  }
+
+  function cardImageUrl(value) {
+    const url = safeImageUrl(value);
+    if (!url) return null;
+    return url.replace('/pic/cover/l/', '/pic/cover/c/');
   }
 
   function formatRange(start, end) {
@@ -130,6 +175,14 @@
     return `${match[1].padStart(2, '0')}:${match[2]}`;
   }
 
+  function timeToMinutes(value) {
+    const time = normalizeTime(value);
+    if (!time) return null;
+    const match = /^(\d{2}):(\d{2})$/.exec(time);
+    if (!match) return null;
+    return Number(match[1]) * 60 + Number(match[2]);
+  }
+
   function hasKnownTime(item) {
     return item.timeKnown !== false && normalizeTime(item.time) !== null;
   }
@@ -143,15 +196,25 @@
     return Number.isInteger(day) && day >= 1 && day <= 7 ? day : 7;
   }
 
+  function decodeHtml(text) {
+    return String(text || '')
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+  }
+
   function preferredTitle(item) {
-    const cn = typeof item.nameCn === 'string' ? item.nameCn.trim() : '';
+    const cn = typeof item.nameCn === 'string' ? decodeHtml(item.nameCn).trim() : '';
     if (cn) return cn;
-    const original = typeof item.name === 'string' ? item.name.trim() : '';
+    const original = typeof item.name === 'string' ? decodeHtml(item.name).trim() : '';
     return original || '未命名作品';
   }
 
   function originalTitle(item, displayTitle) {
-    const original = typeof item.name === 'string' ? item.name.trim() : '';
+    const original = typeof item.name === 'string' ? decodeHtml(item.name).trim() : '';
     return original && original !== displayTitle ? original : '';
   }
 
@@ -162,7 +225,7 @@
         for (const part of segmenter.segment(title)) {
           if (/[\p{L}\p{N}]/u.test(part.segment)) return part.segment;
         }
-      } catch (_) { /* fall through to the simple picker */ }
+      } catch (_) { /* fall through */ }
     }
     const chars = Array.from(title);
     return chars.find((ch) => /[\p{L}\p{N}]/u.test(ch)) || chars[0] || '番';
@@ -197,8 +260,6 @@
     if (item.disputed === true) tags.push({ label: '来源存疑', cls: 'tag-disputed' });
     return tags;
   }
-
-  /* ---------- Data access ---------- */
 
   function translateApiError(code, status) {
     switch (code) {
@@ -242,13 +303,17 @@
     return text.toLowerCase().split(/\s+/).filter(Boolean);
   }
 
+  function isSearching() {
+    return tokenize(state.query).length > 0;
+  }
+
   function filterItems(items) {
     const tokens = tokenize(state.query);
     return items.filter((item) => {
       if (state.filter === 'confirmed' && !isConfirmed(item)) return false;
       if (state.filter === 'pending' && isConfirmed(item)) return false;
       if (tokens.length === 0) return true;
-      let haystack = `${item.nameCn || ''} ${item.name || ''}`;
+      let haystack = `${decodeHtml(item.nameCn || '')} ${decodeHtml(item.name || '')}`;
       try { haystack = haystack.normalize('NFKC'); } catch (_) { /* keep raw text */ }
       haystack = haystack.toLowerCase();
       return tokens.every((token) => haystack.includes(token));
@@ -262,7 +327,21 @@
     return preferredTitle(a).localeCompare(preferredTitle(b), 'zh-Hans-CN');
   }
 
-  /* ---------- DOM construction ---------- */
+  function groupedItems(items) {
+    const byDay = new Map();
+    for (let day = 1; day <= 7; day += 1) byDay.set(day, []);
+    for (const item of items) byDay.get(normalizeWeekday(item.weekday)).push(item);
+    for (const list of byDay.values()) list.sort(compareItems);
+    return byDay;
+  }
+
+  function formatCountdown(minutes) {
+    if (minutes <= 0) return '即将开始';
+    const hours = Math.floor(minutes / 60);
+    const mins = minutes % 60;
+    if (hours > 0) return `${hours} 小时 ${mins} 分后`;
+    return `${mins} 分钟后`;
+  }
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -271,26 +350,7 @@
     return node;
   }
 
-  function createShowCard(item) {
-    const title = preferredTitle(item);
-    const original = originalTitle(item, title);
-    const timeText = hasKnownTime(item) ? normalizeTime(item.time) : '时间待定';
-    const tags = tagsForItem(item);
-    const link = bangumiUrl(item);
-
-    const card = el(link ? 'a' : 'article', 'show-card');
-    if (link) {
-      card.href = link;
-      card.target = '_blank';
-      card.rel = 'noopener noreferrer';
-      const spoken = [title, original ? `原名 ${original}` : '', timeText, ...tags.map((tag) => tag.label)].filter(Boolean).join('，');
-      card.setAttribute('aria-label', `${spoken}。打开 Bangumi 作品页`);
-    }
-
-    const subtitle = original || title;
-    card.title = `${title}\n${subtitle} · ${timeText}`;
-
-    const poster = el('div', 'poster');
+  function fillPoster(poster, item, title) {
     const numericId = Math.abs(Math.trunc(Number(item.subjectId) || 0));
     poster.dataset.tone = String(numericId % 6);
 
@@ -299,7 +359,7 @@
     fallback.append(el('span', 'fallback-glyph', glyphFor(title)));
     poster.append(fallback);
 
-    const imageSrc = safeImageUrl(item.image);
+    const imageSrc = cardImageUrl(item.image);
     if (imageSrc) {
       const img = document.createElement('img');
       img.className = 'poster-img';
@@ -316,6 +376,10 @@
         }
       });
       img.addEventListener('error', () => {
+        if (img.src.includes('/pic/cover/c/')) {
+          img.src = img.src.replace('/pic/cover/c/', '/pic/cover/m/');
+          return;
+        }
         img.classList.remove('is-loaded');
         poster.classList.add('no-image');
       });
@@ -329,9 +393,34 @@
     const shade = el('div', 'poster-shade');
     shade.setAttribute('aria-hidden', 'true');
     poster.append(shade);
+    const shine = el('div', 'poster-shine');
+    shine.setAttribute('aria-hidden', 'true');
+    poster.append(shine);
+  }
 
-    const airTime = el('span', `air-time${hasKnownTime(item) ? '' : ' is-pending'}`, timeText);
-    poster.append(airTime);
+  function createShowCard(item, options) {
+    const opts = options || {};
+    const title = preferredTitle(item);
+    const original = originalTitle(item, title);
+    const timeText = hasKnownTime(item) ? normalizeTime(item.time) : '时间待定';
+    const tags = tagsForItem(item);
+    const link = bangumiUrl(item);
+
+    const card = el(link ? 'a' : 'article', 'show-card');
+    if (opts.next) card.classList.add('is-next');
+    if (opts.aired) card.classList.add('is-aired');
+    if (link) {
+      card.href = link;
+      card.target = '_blank';
+      card.rel = 'noopener noreferrer';
+      const spoken = [title, original ? `原名 ${original}` : '', timeText, ...tags.map((tag) => tag.label)].filter(Boolean).join('，');
+      card.setAttribute('aria-label', `${spoken}。打开 Bangumi 作品页`);
+    }
+    card.title = `${title}\n${original || title} · ${timeText}`;
+
+    const poster = el('div', 'poster');
+    fillPoster(poster, item, title);
+    poster.append(el('span', `air-time${hasKnownTime(item) ? '' : ' is-pending'}`, timeText));
     card.append(poster);
 
     const body = el('div', 'card-body');
@@ -343,13 +432,13 @@
       body.append(originalLine);
     }
     const tagRow = el('div', 'show-tags');
+    if (opts.next) tagRow.append(el('span', 'tag tag-next', '下一档'));
+    if (opts.aired) tagRow.append(el('span', 'tag tag-aired', '已放送'));
     for (const tag of tags) tagRow.append(el('span', `tag ${tag.cls}`, tag.label));
     body.append(tagRow);
     card.append(body);
     return card;
   }
-
-  /* ---------- Rendering ---------- */
 
   function showState(name) {
     els.stateLoading.hidden = name !== 'loading';
@@ -357,6 +446,10 @@
     els.stateError.hidden = name !== 'error';
     els.stateNoResults.hidden = name !== 'no-results';
     els.timetableContent.hidden = name !== 'content';
+    if (name !== 'content') {
+      els.nextUp.hidden = true;
+      els.nextUp.replaceChildren();
+    }
   }
 
   function showEmpty(kind) {
@@ -376,6 +469,7 @@
       heading.textContent = '时间表还在路上';
       copy.textContent = '还没有已发布的放送时间表。等收集任务完成并发布数据后，这里就会出现带 Bangumi 封面和中文标题的每周时刻表。';
     }
+    els.dayTabs.replaceChildren();
     showState('empty');
   }
 
@@ -383,6 +477,7 @@
     const detail = error && error.message ? error.message : '请稍后再试。';
     els.errorCopy.textContent = `读取时间表时出了点问题：${detail}`;
     els.overview.hidden = true;
+    els.dayTabs.replaceChildren();
     showState('error');
   }
 
@@ -422,49 +517,120 @@
       const button = el('button', 'day-tab');
       button.type = 'button';
       button.dataset.day = String(day);
-      if (day === today) button.classList.add('is-today');
-      button.setAttribute('aria-pressed', String(day === state.activeDay));
-      button.setAttribute('aria-label', `${info.cn}${day === today ? '（今天）' : ''}，${count} 部${filtering ? '符合条件' : ''}作品`);
-      button.append(el('span', 'tab-day', info.cn), el('span', 'tab-count', String(count)));
+      const liveToday = isLiveSeason(state.schedule) && day === today;
+      if (liveToday) button.classList.add('is-today');
+      const pressed = (!isSearching() && state.view === 'day' && day === state.activeDay)
+        || ((isSearching() || state.view === 'week') && state.jumpedDay && day === state.activeDay);
+      button.setAttribute('aria-pressed', String(pressed));
+      if (pressed && (isSearching() || state.view === 'week')) button.classList.add('is-current');
+      button.setAttribute('aria-label', `${info.cn}${liveToday ? '（今天）' : ''}，${count} 部${filtering ? '符合条件' : ''}作品`);
+      button.append(
+        el('span', 'tab-jp', info.jp),
+        el('span', 'tab-day', info.cn),
+        el('span', 'tab-count', `${count} 部`),
+      );
       fragment.append(button);
     }
     els.dayTabs.replaceChildren(fragment);
   }
 
-  function renderWeekGrid(byDay, today, filtering) {
-    const fragment = document.createDocumentFragment();
-    for (let day = 1; day <= 7; day += 1) {
-      const info = WEEKDAYS[day];
-      const list = byDay.get(day);
-      const column = el('section', 'day-column');
-      column.dataset.day = String(day);
-      if (day === today) column.classList.add('is-today');
-      if (day === state.activeDay) column.classList.add('is-active');
-      const titleId = `day-title-${day}`;
-      column.setAttribute('aria-labelledby', titleId);
+  function dayAirState(item, day, today) {
+    if (day !== today || !hasKnownTime(item)) return { aired: false, next: false };
+    const minutes = timeToMinutes(item.time);
+    if (minutes === null) return { aired: false, next: false };
+    return { aired: minutes < jstMinutesNow(), next: false };
+  }
 
-      const head = el('header', 'day-head');
-      const nameWrap = el('div', 'day-name');
-      const heading = el('h3', '', info.cn);
-      heading.id = titleId;
-      nameWrap.append(heading, el('span', 'day-en', info.en));
-      const headRight = el('div', 'day-head-right');
-      const todayBadge = el('span', 'day-today', '今天');
-      const count = el('span', 'day-count', `${list.length} 部`);
-      headRight.append(todayBadge, count);
-      head.append(nameWrap, headRight);
-      column.append(head);
-
-      const listWrap = el('div', 'day-list');
-      if (list.length === 0) {
-        listWrap.append(el('p', 'day-empty', filtering ? '本日暂无符合条件的放送' : '本日暂无放送'));
-      } else {
-        for (const item of list) listWrap.append(createShowCard(item));
-      }
-      column.append(listWrap);
-      fragment.append(column);
+  function findNextShow(byDay, today) {
+    const now = jstMinutesNow();
+    const todayList = byDay.get(today) || [];
+    const upcoming = todayList.find((item) => hasKnownTime(item) && timeToMinutes(item.time) >= now);
+    if (upcoming) return { kind: 'today', item: upcoming, day: today };
+    const pendingToday = todayList.find((item) => !hasKnownTime(item));
+    if (todayList.some((item) => hasKnownTime(item))) {
+      const tomorrow = today === 7 ? 1 : today + 1;
+      const nextDayItem = (byDay.get(tomorrow) || []).find((item) => hasKnownTime(item)) || (byDay.get(tomorrow) || [])[0];
+      if (nextDayItem) return { kind: 'tomorrow', item: nextDayItem, day: tomorrow };
+      return { kind: 'done', item: null, day: today };
     }
-    els.weekGrid.replaceChildren(fragment);
+    if (pendingToday) return { kind: 'pending', item: pendingToday, day: today };
+    return { kind: 'empty', item: null, day: today };
+  }
+
+  function renderNextUp() {
+    if (!state.schedule || !isLiveSeason(state.schedule) || isSearching() || state.view !== 'day' || state.activeDay !== todayJstWeekday()) {
+      els.nextUp.hidden = true;
+      els.nextUp.replaceChildren();
+      return;
+    }
+    const items = filterItems(Array.isArray(state.schedule.items) ? state.schedule.items : []);
+    const byDay = groupedItems(items);
+    const next = findNextShow(byDay, todayJstWeekday());
+    els.nextUp.replaceChildren();
+    els.nextUp.classList.toggle('is-done', next.kind !== 'today' && next.kind !== 'tomorrow');
+
+    if (next.kind === 'empty') {
+      els.nextUp.hidden = true;
+      return;
+    }
+
+    if (next.kind === 'done' || next.kind === 'pending') {
+      els.nextUp.append(el('span', 'next-up-kicker', next.kind === 'done' ? '今日已播完' : '时刻待确认'));
+      els.nextUp.append(el('span', 'next-up-title', next.kind === 'done' ? '能确认时刻的作品已经播完，可切换其他星期或整周查看。' : '今天还有作品，但放送时刻尚未确认。'));
+      els.nextUp.hidden = false;
+      return;
+    }
+
+    const item = next.item;
+    const title = preferredTitle(item);
+    els.nextUp.append(el('span', 'next-up-kicker', next.kind === 'today' ? '下一档' : `${WEEKDAYS[next.day].cn}第一档`));
+    if (hasKnownTime(item)) els.nextUp.append(el('strong', 'next-up-time', normalizeTime(item.time)));
+    const titleNode = el('span', 'next-up-title', title);
+    els.nextUp.append(titleNode);
+    if (next.kind === 'today' && hasKnownTime(item)) {
+      const remain = timeToMinutes(item.time) - jstMinutesNow();
+      const countdown = el('span', 'next-up-count', formatCountdown(remain));
+      countdown.dataset.countdown = '1';
+      countdown.dataset.minutes = String(timeToMinutes(item.time));
+      els.nextUp.append(countdown);
+    } else if (next.kind === 'tomorrow') {
+      els.nextUp.append(el('span', 'next-up-count', '明天放送'));
+    }
+    const link = bangumiUrl(item);
+    if (link) {
+      const anchor = el('a', 'next-up-link', 'Bangumi');
+      anchor.href = link;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      els.nextUp.append(anchor);
+    }
+    els.nextUp.hidden = false;
+  }
+
+  function renderDayPanel(day, list, today, filtering, nextId) {
+    const info = WEEKDAYS[day];
+    const panel = el('section', 'day-panel');
+    panel.dataset.day = String(day);
+    panel.id = `day-panel-${day}`;
+    if (day === state.activeDay) panel.classList.add('is-active');
+
+    const head = el('div', 'day-panel-head');
+    head.append(el('h3', '', `${info.cn} · ${info.jp}`), el('span', '', `${list.length} 部`));
+    panel.append(head);
+
+    if (list.length === 0) {
+      panel.append(el('p', 'day-empty', filtering ? '这一天暂无符合条件的放送' : '这一天暂无放送'));
+      return panel;
+    }
+
+    const grid = el('div', 'show-grid');
+    for (const item of list) {
+      const air = isLiveSeason(state.schedule) ? dayAirState(item, day, today) : { aired: false, next: false };
+      const isNext = nextId !== null && Number(item.subjectId) === nextId && day === today;
+      grid.append(createShowCard(item, { aired: air.aired && !isNext, next: isNext }));
+    }
+    panel.append(grid);
+    return panel;
   }
 
   function renderTimetable() {
@@ -472,7 +638,6 @@
     if (!schedule) return;
     const items = Array.isArray(schedule.items) ? schedule.items : [];
     if (items.length === 0) {
-      els.dayTabs.replaceChildren();
       els.weekGrid.replaceChildren();
       els.resultCount.textContent = '共 0 部作品';
       showEmpty('zero-items');
@@ -480,56 +645,66 @@
     }
 
     const filtered = filterItems(items);
-    const filtering = tokenize(state.query).length > 0 || state.filter !== 'all';
-    const byDay = new Map();
-    for (let day = 1; day <= 7; day += 1) byDay.set(day, []);
-    for (const item of filtered) byDay.get(normalizeWeekday(item.weekday)).push(item);
-    for (const list of byDay.values()) list.sort(compareItems);
-
+    const filtering = isSearching() || state.filter !== 'all';
+    const byDay = groupedItems(filtered);
     const today = todayJstWeekday();
+    const searching = isSearching();
+    const showWeek = searching || state.view === 'week';
+    if (!showWeek) state.jumpedDay = false;
+
+    if (!searching && state.view === 'day' && (byDay.get(state.activeDay) || []).length === 0 && filtered.length > 0 && state.filter !== 'all') {
+      const first = [1, 2, 3, 4, 5, 6, 7].find((day) => (byDay.get(day) || []).length > 0);
+      if (first) state.activeDay = first;
+    }
+
     setResultCount(filtered.length, items.length, filtering);
     renderDayTabs(byDay, today, filtering);
-    renderWeekGrid(byDay, today, filtering);
+
+    const live = isLiveSeason(schedule);
+    const next = (live && !searching && state.view === 'day' && state.activeDay === today) ? findNextShow(byDay, today) : null;
+    const nextId = next && next.kind === 'today' && next.item ? Number(next.item.subjectId) : null;
+
+    els.weekGrid.className = `week-grid${showWeek ? (searching ? ' is-search' : ' is-week') : ''}`;
+    const fragment = document.createDocumentFragment();
+    for (let day = 1; day <= 7; day += 1) {
+      fragment.append(renderDayPanel(day, byDay.get(day), today, filtering, nextId));
+    }
+    els.weekGrid.replaceChildren(fragment);
+
+    if (searching) {
+      els.timetableHeading.textContent = '搜索结果';
+    } else if (state.view === 'week') {
+      els.timetableHeading.textContent = '整周放送';
+    } else {
+      const info = WEEKDAYS[state.activeDay];
+      els.timetableHeading.textContent = live && state.activeDay === today ? `今天 · ${info.cn}` : `${info.cn}放送`;
+    }
+
     if (filtered.length === 0) {
       showState('no-results');
     } else {
       showState('content');
+      renderNextUp();
     }
   }
 
-  function updateActiveDayUI() {
-    for (const button of els.dayTabs.querySelectorAll('.day-tab')) {
-      button.setAttribute('aria-pressed', String(Number(button.dataset.day) === state.activeDay));
-    }
-    for (const column of els.weekGrid.querySelectorAll('.day-column')) {
-      column.classList.toggle('is-active', Number(column.dataset.day) === state.activeDay);
+  function updateViewButtons() {
+    for (const button of els.viewButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.view === state.view));
     }
   }
 
-  function applyFilters() {
-    if (!state.schedule) return;
-    const items = Array.isArray(state.schedule.items) ? state.schedule.items : [];
-    const filtered = filterItems(items);
-    if (filtered.length > 0) {
-      const counts = new Map([1, 2, 3, 4, 5, 6, 7].map((day) => [day, 0]));
-      for (const item of filtered) {
-        const day = normalizeWeekday(item.weekday);
-        counts.set(day, (counts.get(day) || 0) + 1);
-      }
-      if ((counts.get(state.activeDay) || 0) === 0) {
-        const firstWithResults = [1, 2, 3, 4, 5, 6, 7].find((day) => counts.get(day) > 0);
-        if (firstWithResults) state.activeDay = firstWithResults;
-      }
+  function updateFilterButtons() {
+    for (const button of els.filterButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.filter === state.filter));
     }
-    renderTimetable();
   }
-
-  /* ---------- Loading & controls ---------- */
 
   function setControlsEnabled(enabled) {
     els.seasonSelect.disabled = !enabled;
     els.searchInput.disabled = !enabled;
     for (const button of els.filterButtons) button.disabled = !enabled;
+    for (const button of els.viewButtons) button.disabled = !enabled;
   }
 
   function syncUrl(season) {
@@ -538,7 +713,7 @@
       if (season) url.searchParams.set('season', season);
       else url.searchParams.delete('season');
       window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
-    } catch (_) { /* history is a convenience; ignore failures */ }
+    } catch (_) { /* ignore */ }
   }
 
   function populateSeasonSelect() {
@@ -546,7 +721,7 @@
     for (const season of state.seasons) {
       const option = document.createElement('option');
       option.value = season;
-      option.textContent = season === state.latest ? `${seasonOptionLabel(season)}（最新）` : seasonOptionLabel(season);
+      option.textContent = season === state.latest ? `${seasonOptionLabel(season)} · 最新` : seasonOptionLabel(season);
       fragment.append(option);
     }
     els.seasonSelect.replaceChildren(fragment);
@@ -560,6 +735,7 @@
     state.season = null;
     setControlsEnabled(false);
     els.overview.hidden = true;
+    els.dayTabs.replaceChildren();
     showState('loading');
     els.resultCount.textContent = '正在读取季度列表…';
     try {
@@ -605,7 +781,6 @@
     const token = ++state.loadToken;
     state.schedule = null;
     state.season = season;
-    state.dayPicked = false;
     els.overview.hidden = true;
     showState('loading');
     els.resultCount.textContent = '正在读取时间表…';
@@ -621,20 +796,10 @@
       }
       syncUrl(state.season);
       state.activeDay = todayJstWeekday();
-      state.dayPicked = false;
+      state.view = 'day';
+      updateViewButtons();
       if (!Array.isArray(schedule.items)) schedule.items = [];
       renderOverview(schedule);
-      const items = schedule.items;
-      if (items.length > 0) {
-        const filtered = filterItems(items);
-        if (filtered.length > 0) {
-          const daysWithItems = new Set(filtered.map((item) => normalizeWeekday(item.weekday)));
-          if (!daysWithItems.has(state.activeDay)) {
-            const first = [1, 2, 3, 4, 5, 6, 7].find((day) => daysWithItems.has(day));
-            if (first) state.activeDay = first;
-          }
-        }
-      }
       renderTimetable();
     } catch (error) {
       if (token !== state.loadToken) return;
@@ -653,32 +818,27 @@
   function handleSearchChange() {
     state.query = els.searchInput.value;
     els.searchClear.hidden = state.query.length === 0;
-    applyFilters();
+    if (state.schedule) renderTimetable();
   }
 
   function clearSearch() {
     els.searchInput.value = '';
     state.query = '';
     els.searchClear.hidden = true;
-    applyFilters();
+    if (state.schedule) renderTimetable();
     els.searchInput.focus();
-  }
-
-  function updateFilterButtons() {
-    for (const button of els.filterButtons) {
-      button.setAttribute('aria-pressed', String(button.dataset.filter === state.filter));
-    }
   }
 
   function resetFilters() {
     els.searchInput.value = '';
     state.query = '';
     state.filter = 'all';
+    state.view = 'day';
     state.activeDay = todayJstWeekday();
-    state.dayPicked = false;
     els.searchClear.hidden = true;
     updateFilterButtons();
-    applyFilters();
+    updateViewButtons();
+    if (state.schedule) renderTimetable();
     els.searchInput.focus();
   }
 
@@ -690,6 +850,54 @@
     const season = state.season || state.latest || state.seasons[0];
     if (season) loadSchedule(season);
     else loadSeasons();
+  }
+
+  function startStarfield() {
+    const canvas = els.starfield;
+    if (!canvas || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const stars = [];
+    let width = 0;
+    let height = 0;
+    let raf = 0;
+
+    function resize() {
+      width = canvas.width = window.innerWidth;
+      height = canvas.height = window.innerHeight;
+      stars.length = 0;
+      const count = Math.min(90, Math.floor((width * height) / 18000));
+      for (let i = 0; i < count; i += 1) {
+        stars.push({
+          x: Math.random() * width,
+          y: Math.random() * height,
+          r: Math.random() * 1.3 + 0.2,
+          a: Math.random() * 0.6 + 0.15,
+          s: Math.random() * 0.25 + 0.05,
+        });
+      }
+    }
+
+    function tick() {
+      ctx.clearRect(0, 0, width, height);
+      for (const star of stars) {
+        star.y += star.s;
+        if (star.y > height) star.y = 0;
+        ctx.beginPath();
+        ctx.fillStyle = `rgba(230, 220, 255, ${star.a})`;
+        ctx.arc(star.x, star.y, star.r, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      raf = window.requestAnimationFrame(tick);
+    }
+
+    resize();
+    tick();
+    window.addEventListener('resize', resize);
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) window.cancelAnimationFrame(raf);
+      else tick();
+    });
   }
 
   function bindEvents() {
@@ -718,7 +926,17 @@
         if (!FILTERS.includes(filter) || filter === state.filter) return;
         state.filter = filter;
         updateFilterButtons();
-        applyFilters();
+        if (state.schedule) renderTimetable();
+      });
+    }
+
+    for (const button of els.viewButtons) {
+      button.addEventListener('click', () => {
+        const view = button.dataset.view;
+        if (!VIEWS.includes(view) || view === state.view) return;
+        state.view = view;
+        updateViewButtons();
+        if (state.schedule) renderTimetable();
       });
     }
 
@@ -728,8 +946,17 @@
       const day = Number(button.dataset.day);
       if (!(day >= 1 && day <= 7)) return;
       state.activeDay = day;
-      state.dayPicked = true;
-      updateActiveDayUI();
+      if (isSearching() || state.view === 'week') {
+        state.jumpedDay = true;
+        const panel = byId(`day-panel-${day}`);
+        if (panel) panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        if (state.schedule) {
+          const filtering = isSearching() || state.filter !== 'all';
+          renderDayTabs(groupedItems(filterItems(state.schedule.items || [])), todayJstWeekday(), filtering);
+        }
+        return;
+      }
+      if (state.schedule) renderTimetable();
     });
 
     els.dayTabs.addEventListener('keydown', (event) => {
@@ -745,10 +972,17 @@
       else if (event.key === 'Home') index = 0;
       else index = tabs.length - 1;
       event.preventDefault();
-      state.activeDay = Number(tabs[index].dataset.day);
-      state.dayPicked = true;
-      updateActiveDayUI();
       tabs[index].focus();
+      tabs[index].click();
+    });
+
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== '/' || event.metaKey || event.ctrlKey || event.altKey) return;
+      const tag = (event.target && event.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || event.target.isContentEditable) return;
+      if (els.searchInput.disabled) return;
+      event.preventDefault();
+      els.searchInput.focus();
     });
 
     els.emptyRetry.addEventListener('click', retryLoad);
@@ -758,7 +992,8 @@
   }
 
   updateClock();
-  window.setInterval(updateClock, 15000);
+  window.setInterval(updateClock, 1000);
   bindEvents();
+  startStarfield();
   loadSeasons();
 })();
